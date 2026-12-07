@@ -65,10 +65,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Reads are open; any write needs `Authorization: Bearer <UPTIMER_TOKEN>` when a token is configured.
+/// Reads are open, except channels (they hold webhook URLs and email addresses).
+/// Writes and channel reads need `Authorization: Bearer <UPTIMER_TOKEN>` when a token is configured.
 async fn require_token(State(st): S, req: Request, next: Next) -> Response {
     let is_read = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if !is_read {
+    let sensitive = req.uri().path().trim_start_matches("/api").starts_with("/channels");
+    if !is_read || sensitive {
         if let Some(expected) = &st.token {
             let given = req
                 .headers()
@@ -235,5 +237,49 @@ async fn static_file(uri: Uri) -> Response {
             resp
         }
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    async fn serve(token: Option<&str>) -> String {
+        let path = std::env::temp_dir().join(format!("uptimer-api-test-{}-{}.db", std::process::id(), token.is_some()));
+        let _ = std::fs::remove_file(&path);
+        let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+        let st = Arc::new(AppState {
+            pool,
+            http: reqwest::Client::new(),
+            token: token.map(String::from),
+            smtp: None,
+            retention_days: 90,
+            tasks: Mutex::new(Default::default()),
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, router(st)).await.unwrap() });
+        base
+    }
+
+    #[tokio::test]
+    async fn channels_and_writes_require_token_but_monitor_reads_do_not() {
+        let base = serve(Some("secret")).await;
+        let c = reqwest::Client::new();
+        let status = |r: reqwest::Response| r.status().as_u16();
+
+        assert_eq!(status(c.get(format!("{base}/api/summary")).send().await.unwrap()), 200);
+        assert_eq!(status(c.get(format!("{base}/api/incidents")).send().await.unwrap()), 200);
+        assert_eq!(status(c.get(format!("{base}/healthz")).send().await.unwrap()), 200);
+
+        assert_eq!(status(c.get(format!("{base}/api/channels")).send().await.unwrap()), 401);
+        assert_eq!(status(c.get(format!("{base}/api/channels")).bearer_auth("wrong").send().await.unwrap()), 401);
+        assert_eq!(status(c.get(format!("{base}/api/channels")).bearer_auth("secret").send().await.unwrap()), 200);
+
+        let body = serde_json::json!({"name":"a","kind":"discord","target":"https://discord.test/x"});
+        assert_eq!(status(c.post(format!("{base}/api/channels")).json(&body).send().await.unwrap()), 401);
+        assert_eq!(status(c.post(format!("{base}/api/channels")).bearer_auth("secret").json(&body).send().await.unwrap()), 201);
+        assert_eq!(status(c.delete(format!("{base}/api/monitors/1")).send().await.unwrap()), 401);
     }
 }

@@ -53,6 +53,10 @@ impl MonitorInput {
         if self.name.trim().is_empty() || self.target.trim().is_empty() {
             return Err("name and target are required".into());
         }
+        let t = self.target.trim();
+        if self.kind == "http" && !(t.starts_with("http://") || t.starts_with("https://")) {
+            return Err(format!("HTTP targets must start with http:// or https:// (e.g. https://{t})"));
+        }
         if self.interval_s.is_some_and(|i| i < 5) {
             return Err("interval_s must be >= 5".into());
         }
@@ -280,4 +284,25 @@ pub async fn delete_channel(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
 
 pub async fn prune_checks(pool: &SqlitePool, older_than: i64) -> sqlx::Result<u64> {
     Ok(sqlx::query("DELETE FROM checks WHERE ts<?").bind(older_than).execute(pool).await?.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MonitorInput;
+
+    fn input(kind: &str, target: &str) -> MonitorInput {
+        MonitorInput {
+            name: "x".into(), kind: kind.into(), target: target.into(),
+            interval_s: None, timeout_s: None, retries: None, config: None, enabled: None,
+        }
+    }
+
+    #[test]
+    fn http_target_needs_scheme() {
+        let err = input("http", "s3r.dev").validate().unwrap_err();
+        assert!(err.contains("https://s3r.dev"));
+        assert!(input("http", "https://s3r.dev").validate().is_ok());
+        assert!(input("tcp", "s3r.dev:443").validate().is_ok());
+        assert!(input("icmp", "s3r.dev").validate().is_ok());
+    }
 }
