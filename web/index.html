@@ -35,6 +35,7 @@
   form.inline { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .err { color:var(--down); font-size:12px; }
   details summary { cursor:pointer; color:var(--accent); }
+  body:not(.authed) .manage-only { display:none; }
 </style>
 </head>
 <body>
@@ -51,8 +52,8 @@
   <div class="card"><table><thead><tr><th>Service</th><th>Started</th><th>Duration</th><th>Reason</th></tr></thead>
     <tbody id="incidents"></tbody></table></div>
 
-  <h2>Manage</h2>
-  <div class="card">
+  <h2 class="manage-only">Manage</h2>
+  <div class="card manage-only">
     <details><summary>Add monitor</summary>
       <form id="addMonitor" class="inline" style="margin-top:10px">
         <input name="name" placeholder="Name" required>
@@ -80,7 +81,10 @@
 const $ = s => document.querySelector(s);
 const tokenEl = $('#token');
 tokenEl.value = localStorage.getItem('uptimer_token') || '';
-tokenEl.addEventListener('change', () => localStorage.setItem('uptimer_token', tokenEl.value));
+const syncAuth = () => document.body.classList.toggle('authed', tokenEl.value.trim() !== '');
+tokenEl.addEventListener('input', () => { localStorage.setItem('uptimer_token', tokenEl.value); syncAuth(); });
+tokenEl.addEventListener('change', () => refresh());
+syncAuth();
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json' };
@@ -107,7 +111,7 @@ function monitorCard(m) {
     <div class="row"><span class="dot ${m.status}"></span><span class="name">${esc(m.name)}</span>
       <span class="pill">${m.kind}</span><span class="dim grow">${esc(m.target)}</span>
       <span class="dim">${m.status === 'down' && m.open_incident ? 'down for ' + dur(Math.floor(Date.now()/1000) - m.open_incident.started_at) : m.status}</span>
-      <button data-del="${m.id}" title="Delete monitor">✕</button></div>
+      <button class="manage-only" data-del="${m.id}" title="Delete monitor">✕</button></div>
     <div class="bars">${bars}</div>
     <div class="stats">
       <span>24h <b>${pct(m.uptime_24h)}</b></span><span>7d <b>${pct(m.uptime_7d)}</b></span><span>30d <b>${pct(m.uptime_30d)}</b></span>
@@ -118,7 +122,9 @@ function monitorCard(m) {
 
 async function refresh() {
   try {
-    const [mons, incs, chans] = await Promise.all([api('/summary'), api('/incidents?limit=30'), api('/channels')]);
+    // Channels hold webhook URLs, so the server only returns them with a valid token.
+    const [mons, incs, chans] = await Promise.all([api('/summary'), api('/incidents?limit=30'),
+      tokenEl.value.trim() ? api('/channels').catch(() => null) : null]);
     const down = mons.filter(m => m.status === 'down').length;
     const b = $('#banner');
     b.className = 'banner ' + (mons.length === 0 ? '' : down ? 'bad' : 'ok');
@@ -128,7 +134,7 @@ async function refresh() {
     $('#incidents').innerHTML = incs.length ? incs.map(i => `<tr><td>${esc(i.monitor_name)}</td><td>${when(i.started_at)}</td>
       <td>${i.ended_at ? dur(i.ended_at - i.started_at) : '<b style="color:var(--down)">ongoing</b>'}</td><td class="dim">${esc(i.reason)}</td></tr>`).join('')
       : '<tr><td colspan="4" class="dim">No incidents recorded</td></tr>';
-    $('#channels').innerHTML = chans.length ? chans.map(c => `<div class="row" style="margin-bottom:6px"><span class="pill">${c.kind}</span>
+    $('#channels').innerHTML = chans === null ? '<div class="dim">Enter a valid token to view channels</div>' : chans.length ? chans.map(c => `<div class="row" style="margin-bottom:6px"><span class="pill">${c.kind}</span>
       <span>${esc(c.name)}</span><span class="dim grow">${esc(c.kind === 'email' ? c.target : c.target.replace(/(.{24}).*/, '$1…'))}</span>
       <button data-test="${c.id}">Test</button><button data-delch="${c.id}">✕</button></div>`).join('')
       : '<div class="dim">No channels configured</div>';

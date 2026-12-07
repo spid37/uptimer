@@ -31,14 +31,20 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
     CheckResult::up(start)
 }
 
+/// Render the error with its full cause chain; reqwest's top-level message
+/// alone ("builder error", "error sending request") hides the real reason.
 fn describe(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        "request timed out".into()
-    } else if e.is_connect() {
-        format!("connection failed: {e}")
-    } else {
-        e.to_string()
+        return "request timed out".into();
     }
+    let mut msg = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    if e.is_connect() { format!("connection failed: {msg}") } else { msg }
 }
 
 /// Accepts "200", "200-399", or a comma separated mix such as "200-299,401".
@@ -64,5 +70,15 @@ mod tests {
         assert!(status_matches("200-299,401", 401));
         assert!(status_matches("200", 200));
         assert!(!status_matches("garbage", 200));
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    #[tokio::test]
+    async fn builder_error_includes_cause() {
+        let err = reqwest::Client::new().get("s3r.dev").send().await.unwrap_err();
+        let msg = super::describe(&err);
+        assert!(msg.contains("relative URL without a base"), "got: {msg}");
     }
 }
