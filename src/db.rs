@@ -7,7 +7,7 @@ use sqlx::{
 use std::str::FromStr;
 
 pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
@@ -167,13 +167,13 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
 
 /// Active (non-archived) monitors.
 pub async fn list_monitors(pool: &SqlitePool) -> sqlx::Result<Vec<Monitor>> {
-    sqlx::query_as(&format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name")))
         .fetch_all(pool)
         .await
 }
 
 pub async fn get_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Monitor>> {
-    sqlx::query_as(&format!("SELECT {MONITOR_COLS} FROM monitors WHERE id=? AND archived=0"))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE id=? AND archived=0")))
         .bind(id)
         .fetch_optional(pool)
         .await
