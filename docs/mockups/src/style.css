@@ -1,16 +1,14 @@
 :root{--navy:#0B2150;--mint:#5FE3B0;--mintfill:#8EE6C9;--coral:#FF6B5E;}
-html.dark{--bg:#0B0F1A;--card:#121A2B;--line:#1E2A42;--text:#EEF3F8;--muted:#8A97AD;--none:#26324A;--pill:#1B2740;--okbg:linear-gradient(135deg,rgba(95,227,176,.16),rgba(95,227,176,.04));--badbg:linear-gradient(135deg,rgba(255,107,94,.20),rgba(255,107,94,.05));--wm:#F4FAF8}
-html.light{--bg:#F4F7F6;--card:#FFFFFF;--line:#E2E8EE;--text:#0B2150;--muted:#5D6B85;--none:#DDE3EA;--pill:#EEF2F7;--okbg:linear-gradient(135deg,#DDF8EE,#F2FCF8);--badbg:linear-gradient(135deg,#FFE3E0,#FFF4F2);--wm:#0B2150}
+html.dark{--bg:#0B0F1A;--card:#121A2B;--line:#1E2A42;--text:#EEF3F8;--muted:#8A97AD;--none:#26324A;--pill:#1B2740;--okbg:linear-gradient(135deg,rgba(95,227,176,.16),rgba(95,227,176,.04));--badbg:linear-gradient(135deg,rgba(255,107,94,.20),rgba(255,107,94,.05))}
+html.light{--bg:#F4F7F6;--card:#FFFFFF;--line:#E2E8EE;--text:#0B2150;--muted:#5D6B85;--none:#DDE3EA;--pill:#EEF2F7;--okbg:linear-gradient(135deg,#DDF8EE,#F2FCF8);--badbg:linear-gradient(135deg,#FFE3E0,#FFF4F2)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .wrap{max-width:720px;margin:0 auto;padding:36px 24px 48px}
 .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:28px}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none}
-.brand img{height:44px}
-.wm{font-family:Nunito,'Varela Round',sans-serif;font-weight:800;font-size:30px;letter-spacing:-.5px;color:var(--wm);line-height:1}
-.ii{position:relative;display:inline-block}
-.ii b{position:absolute;left:50%;top:.02em;width:.2em;height:.2em;margin-left:-.1em;border-radius:50%;background:var(--mint)}
-.wm.sm{font-size:15px;letter-spacing:-.2px}
+.brand img.mark{height:44px}
+.brand img.wm{height:30px;width:auto;display:block}
+img.wm.sm{height:15px;width:auto;display:inline-block;vertical-align:-0.22em}
 .updated{color:var(--muted);font-size:13px}
 .hero{display:flex;align-items:center;gap:24px;border-radius:20px;padding:22px 28px 22px 20px;margin-bottom:34px;border:1.5px solid}
 .hero.ok{background:var(--okbg);border-color:rgba(95,227,176,.55)}
@@ -70,7 +68,7 @@ footer code{font-size:12px}
 .pow{opacity:.85}
 @media (max-width:600px){
  .wrap{padding:20px 16px 36px}
- .top{margin-bottom:20px} .brand img{height:36px} .wm{font-size:25px} .updated{font-size:12px}
+ .top{margin-bottom:20px} .brand img.mark{height:36px} .brand img.wm{height:24px} img.wm.sm{height:13px} .updated{font-size:12px}
  .hero{gap:14px;padding:16px 16px 16px 12px;border-radius:18px;margin-bottom:26px}
  .hero .mascot{height:84px}
  .hero.bad .mascot{height:104px;margin:-4px 2px -4px 4px}
