@@ -1,0 +1,25 @@
+name: Security audit
+
+on:
+  schedule:
+    - cron: "0 21 * * 0"   # weekly, Sunday 21:00 UTC (new advisories land independently of our commits)
+  push:
+    branches: [master]
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["Cargo.toml", "Cargo.lock"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # cargo-audit only reads Cargo.lock, so no build is needed. Warnings (e.g. unmaintained crates) fail the run too.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit dependencies
+        run: cargo audit --deny warnings
