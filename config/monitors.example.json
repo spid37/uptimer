@@ -8,6 +8,8 @@
       "timeout_s": 10,
       "retries": 2,
       "channels": ["discord-main"],
+      "public": true,
+      "slug": "website",
       "config": { "method": "GET", "expected_status": "200-399", "keyword": "Example Domain" }
     },
     { "name": "Postgres", "kind": "tcp", "target": "db.internal:5432" },

@@ -48,6 +48,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/badge/{slug}/{file}", get(crate::badge::badge))
         .nest("/api", api)
         .fallback(static_file)
         .layer(axum::middleware::map_response(security_headers))
@@ -91,6 +92,19 @@ fn public(mut m: Monitor) -> Monitor {
     m
 }
 
+/// Single definition of a monitor's state, shared by the dashboard API and the public badges.
+pub fn monitor_state(enabled: bool, open_incident: bool, has_checks: bool) -> &'static str {
+    if !enabled {
+        "paused"
+    } else if open_incident {
+        "down"
+    } else if !has_checks {
+        "pending"
+    } else {
+        "up"
+    }
+}
+
 #[derive(Serialize)]
 struct MonitorStatus {
     #[serde(flatten)]
@@ -113,15 +127,7 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let recent = db::recent_checks(&st.pool, m.id, 60).await?;
         let open_incident = db::open_incident(&st.pool, m.id).await?;
         let last = recent.last().cloned();
-        let status = if !m.enabled {
-            "paused"
-        } else if open_incident.is_some() {
-            "down"
-        } else if last.is_none() {
-            "pending"
-        } else {
-            "up"
-        };
+        let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
         out.push(MonitorStatus {
             status,
             last_checked: last.as_ref().map(|c| c.ts),
@@ -227,6 +233,7 @@ mod tests {
             smtp: None,
             retention_days: 90,
             tasks: Mutex::new(Default::default()),
+            badge_cache: Default::default(),
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -283,5 +290,67 @@ mod tests {
         assert_eq!(r.headers()["x-content-type-options"], "nosniff");
         assert!(r.headers()["content-security-policy"].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert!(r.text().await.unwrap().contains("uptimer"));
+    }
+
+    #[tokio::test]
+    async fn badges_only_for_public_monitors_and_never_leak() {
+        let base = serve_with_monitors().await;
+        let c = reqwest::Client::new();
+
+        let r = c.get(format!("{base}/badge/pub/status.svg")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.headers()["content-type"], "image/svg+xml");
+        let cc = r.headers()["cache-control"].to_str().unwrap().to_string();
+        assert!(cc.contains("max-age=60") && cc.contains("s-maxage=60"), "{cc}");
+        assert_eq!(r.headers()["cross-origin-resource-policy"], "cross-origin");
+        let body = r.text().await.unwrap();
+        assert!(body.contains("pending") && body.contains("Public Site"), "{body}");
+        assert!(!body.contains("secret.internal") && !body.contains("10.0.0.5"), "{body}");
+
+        let r = c.get(format!("{base}/badge/pub/uptime.svg?window=7d")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert!(r.text().await.unwrap().contains("uptime 7d"));
+
+        // Private monitor and nonexistent slug are byte-identical 404s.
+        let private = c.get(format!("{base}/badge/secret-svc/status.svg")).send().await.unwrap();
+        let missing = c.get(format!("{base}/badge/does-not-exist/status.svg")).send().await.unwrap();
+        assert_eq!((private.status().as_u16(), missing.status().as_u16()), (404, 404));
+        assert_eq!(private.headers()["cache-control"], missing.headers()["cache-control"]);
+        let (pb, mb) = (private.text().await.unwrap(), missing.text().await.unwrap());
+        assert_eq!(pb, mb);
+        assert!(!pb.contains("Secret"), "{pb}");
+
+        assert_eq!(c.get(format!("{base}/badge/pub/other.svg")).send().await.unwrap().status().as_u16(), 404);
+        assert_eq!(c.get(format!("{base}/badge/pub/uptime.svg?window=1y")).send().await.unwrap().status().as_u16(), 400);
+        assert!(c.get(format!("{base}/badge/pub/status.svg")).send().await.unwrap().headers().contains_key("x-content-type-options"));
+    }
+
+    async fn serve_with_monitors() -> String {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1000);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("uptimer-badge-test-{}-{n}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+        let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
+            name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
+            enabled: true, channels: None, config: serde_json::json!({}), public, slug: slug.map(String::from),
+        };
+        let cfg = Config {
+            monitors: vec![
+                mk("Public Site", "10.0.0.5:80", true, Some("pub")),
+                mk("Secret Svc", "secret.internal:5432", false, None),
+            ],
+            channels: vec![],
+            smtp: None,
+        };
+        db::sync_config(&pool, &cfg).await.unwrap();
+        let st = Arc::new(AppState {
+            pool, http: reqwest::Client::new(), smtp: None, retention_days: 90,
+            tasks: Mutex::new(Default::default()), badge_cache: Default::default(),
+        });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, router(st)).await.unwrap() });
+        base
     }
 }

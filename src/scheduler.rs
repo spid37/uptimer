@@ -111,6 +111,7 @@ mod tests {
             smtp: None,
             retention_days: 90,
             tasks: Mutex::new(Default::default()),
+            badge_cache: Default::default(),
         })
     }
 
@@ -138,7 +139,7 @@ mod tests {
             monitors: vec![MonitorSpec {
                 name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(), interval_s: 5, timeout_s: 1,
                 retries, enabled: true, channels: channels.map(|c| c.into_iter().map(String::from).collect()),
-                config: serde_json::json!({}),
+                config: serde_json::json!({}), public: false, slug: None,
             }],
             channels: vec![chan("a", url_a), chan("b", url_b)],
             smtp: None,
@@ -217,7 +218,7 @@ mod tests {
         let st = test_state("tcp").await;
         let mut m = Monitor {
             id: 1, name: "x".into(), kind: "tcp".into(), target: addr, interval_s: 5, timeout_s: 1,
-            retries: 1, config: serde_json::json!({}), enabled: true, channels: None,
+            retries: 1, config: serde_json::json!({}), enabled: true, channels: None, public: false, slug: None,
         };
         assert!(checkers::run(&st.http, &m).await.ok);
         drop(l);

@@ -90,6 +90,7 @@ mod tests {
             smtp: None,
             retention_days: 90,
             tasks: Mutex::new(Default::default()),
+            badge_cache: Default::default(),
         }
     }
 

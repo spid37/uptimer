@@ -1,4 +1,5 @@
 mod api;
+mod badge;
 mod checkers;
 mod config;
 mod db;
@@ -101,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
         smtp: cfg.smtp.clone(),
         retention_days: env::var("UPTIMER_RETENTION_DAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(90),
         tasks: Mutex::new(HashMap::new()),
+        badge_cache: Mutex::new(HashMap::new()),
     });
 
     scheduler::start_all(&state).await?;

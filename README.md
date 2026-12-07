@@ -21,3 +21,21 @@ On startup an invalid config makes the process exit with every problem listed. M
 
 ICMP checks need `CAP_NET_RAW` (Docker grants it by default).
 - Dashboard assets (mascots, wordmark, fonts) live in `web/assets/`, copied from `brand/`; the page follows the OS light/dark setting.
+
+## Badges for other sites
+
+Monitors are private by default. Set `"public": true` in `monitors.json` to let a monitor appear in badges; the badge id (`slug`) defaults to the name in lowercase with dashes (`"My API"` becomes `my-api`) and can be set with `"slug": "my-api"`.
+
+```html
+<img src="https://uptimer.s3r.dev/badge/my-api/status.svg" alt="status">
+<img src="https://uptimer.s3r.dev/badge/my-api/uptime.svg?window=7d" alt="uptime">
+```
+
+```markdown
+[![uptime](https://uptimer.s3r.dev/badge/my-api/uptime.svg)](https://uptimer.s3r.dev)
+```
+
+- `status.svg`: the monitor name and `up` / `down` / `pending` / `paused`.
+- `uptime.svg`: uptime over `?window=24h`, `7d` or `30d` (default `30d`), green at 99.5% or more, amber at 95% or more, red below.
+- Badges show only the name, the status and a percentage, never the target, errors or incident details. A private monitor and an unknown slug return the same grey "not found" badge.
+- Responses are cached for about 60 seconds, so a badge can lag the dashboard by a minute.

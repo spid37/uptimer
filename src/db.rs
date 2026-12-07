@@ -35,6 +35,9 @@ pub struct Monitor {
     /// Channel names this monitor alerts; `None` means all enabled channels.
     #[sqlx(json(nullable))]
     pub channels: Option<Vec<String>>,
+    /// Badges may show this monitor (opt-in).
+    pub public: bool,
+    pub slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -74,7 +77,7 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
-const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels";
+const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncReport {
@@ -91,13 +94,16 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
     let existing: Vec<(i64, String, bool)> =
         sqlx::query_as("SELECT id,name,archived FROM monitors").fetch_all(&mut *tx).await?;
     let ts = now();
+    // Slugs are fully rewritten from the config below; clearing first lets two monitors swap slugs without
+    // tripping the unique index mid-transaction.
+    sqlx::query("UPDATE monitors SET slug=NULL, public=0").execute(&mut *tx).await?;
 
     for m in &cfg.monitors {
         let channels = m.channels.as_ref().map(|c| sqlx::types::Json(c.clone()));
         let config = sqlx::types::Json(m.config.clone());
         if let Some((id, _, _)) = existing.iter().find(|(_, name, _)| *name == m.name) {
             sqlx::query(
-                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,archived=0 WHERE id=?",
+                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,archived=0 WHERE id=?",
             )
             .bind(&m.kind)
             .bind(&m.target)
@@ -107,6 +113,8 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(config)
             .bind(m.enabled)
             .bind(channels)
+            .bind(m.public)
+            .bind(&m.slug)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -121,7 +129,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             report.updated += 1;
         } else {
             sqlx::query(
-                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&m.name)
             .bind(&m.kind)
@@ -132,6 +140,8 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(config)
             .bind(m.enabled)
             .bind(channels)
+            .bind(m.public)
+            .bind(&m.slug)
             .bind(ts)
             .execute(&mut *tx)
             .await?;
@@ -169,6 +179,14 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
 pub async fn list_monitors(pool: &SqlitePool) -> sqlx::Result<Vec<Monitor>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name")))
         .fetch_all(pool)
+        .await
+}
+
+/// Only opt-in monitors: a private monitor is indistinguishable from a missing one.
+pub async fn get_public_by_slug(pool: &SqlitePool, slug: &str) -> sqlx::Result<Option<Monitor>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE slug=? AND public=1 AND archived=0")))
+        .bind(slug)
+        .fetch_optional(pool)
         .await
 }
 
@@ -277,7 +295,7 @@ mod tests {
     pub fn spec(name: &str, target: &str) -> MonitorSpec {
         MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
-            retries: 2, enabled: true, channels: None, config: serde_json::json!({}),
+            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None,
         }
     }
 
@@ -397,5 +415,28 @@ mod tests {
         cfg.monitors[0].enabled = false;
         sync_config(&pool, &cfg).await.unwrap();
         assert!(open_incident(&pool, id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn public_and_slug_sync_and_can_be_swapped_or_revoked() {
+        let p = pool("badges").await;
+        let mut a = spec("a", "h:1");
+        let mut b = spec("b", "h:2");
+        (a.public, a.slug) = (true, Some("one".into()));
+        (b.public, b.slug) = (true, Some("two".into()));
+        sync_config(&p, &cfg(vec![a.clone(), b.clone()], vec![])).await.unwrap();
+        assert_eq!(get_public_by_slug(&p, "one").await.unwrap().unwrap().name, "a");
+
+        // Swap slugs in one sync: must not trip the unique index.
+        (a.slug, b.slug) = (Some("two".into()), Some("one".into()));
+        sync_config(&p, &cfg(vec![a.clone(), b.clone()], vec![])).await.unwrap();
+        assert_eq!(get_public_by_slug(&p, "one").await.unwrap().unwrap().name, "b");
+
+        // Revoking public hides it, and an unknown slug looks identical.
+        a.public = false;
+        a.slug = None;
+        sync_config(&p, &cfg(vec![a, b], vec![])).await.unwrap();
+        assert!(get_public_by_slug(&p, "two").await.unwrap().is_none());
+        assert!(get_public_by_slug(&p, "nope").await.unwrap().is_none());
     }
 }

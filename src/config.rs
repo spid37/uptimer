@@ -34,6 +34,10 @@ struct MonitorCfg {
     enabled: Option<bool>,
     channels: Option<Vec<String>>,
     config: Option<Map<String, Value>>,
+    /// Opt in to public badges (`/badge/{slug}/status.svg`). Default: private.
+    public: Option<bool>,
+    /// URL id for badges; defaults to the slugified name.
+    slug: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +70,10 @@ pub struct MonitorSpec {
     /// `None` = alert every enabled channel.
     pub channels: Option<Vec<String>>,
     pub config: Value,
+    /// Badges may show this monitor.
+    pub public: bool,
+    /// Badge URL id. `Some` only when `public`.
+    pub slug: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -151,6 +159,7 @@ pub fn parse(monitors_json: &str, channels_json: Option<&str>, env_smtp: Option<
 
     let mut specs = Vec::new();
     let mut monitor_names = HashSet::new();
+    let mut slugs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (i, m) in monitors.iter().enumerate() {
         let name = m.name.trim().to_string();
         let ctx = format!("{MONITORS_FILE}: monitors[{i}] '{name}'");
@@ -166,7 +175,21 @@ pub fn parse(monitors_json: &str, channels_json: Option<&str>, env_smtp: Option<
                 }
             }
         }
-        specs.push(validate_monitor(m, name, &ctx, &mut errs));
+        let mut spec = validate_monitor(m, name, &ctx, &mut errs);
+        if spec.public {
+            match validate_slug(m.slug.as_deref(), &spec.name) {
+                Ok(slug) => {
+                    if let Some(other) = slugs.insert(slug.clone(), spec.name.clone()) {
+                        errs.push(format!("{ctx}: slug '{slug}' is already used by monitor '{other}'; set a unique \"slug\""));
+                    }
+                    spec.slug = Some(slug);
+                }
+                Err(e) => errs.push(format!("{ctx}: slug: {e}")),
+            }
+        } else if m.slug.is_some() {
+            errs.push(format!("{ctx}: slug: only meaningful with \"public\": true"));
+        }
+        specs.push(spec);
     }
 
     if errs.is_empty() {
@@ -291,7 +314,43 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
         enabled: m.enabled.unwrap_or(true),
         channels: m.channels.as_ref().map(|l| l.iter().map(|s| s.trim().to_string()).collect()),
         config: Value::Object(config),
+        public: m.public.unwrap_or(false),
+        slug: None,
     }
+}
+
+/// Lowercase, non-alphanumerics collapsed to single dashes, trimmed.
+pub fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// An explicit slug must already be clean; a missing one is derived from the monitor name.
+fn validate_slug(explicit: Option<&str>, name: &str) -> Result<String, String> {
+    let slug = match explicit {
+        Some(s) => {
+            let s = s.trim();
+            if s.is_empty() || s.len() > 40 || !s.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-')) || s.starts_with('-') || s.ends_with('-') {
+                return Err(format!("'{s}' must be 1-40 characters of a-z, 0-9 and '-' (not starting or ending with '-')"));
+            }
+            s.to_string()
+        }
+        None => {
+            let s = slugify(name);
+            if s.is_empty() {
+                return Err("cannot derive a slug from the name; set an explicit \"slug\"".into());
+            }
+            s.chars().take(40).collect::<String>().trim_end_matches('-').to_string()
+        }
+    };
+    Ok(slug)
 }
 
 fn check_config(config: &Map<String, Value>, ctx: &str, allowed: &[&str], errs: &mut Vec<String>) {
@@ -509,5 +568,40 @@ mod tests {
         std::fs::write(dir.join(MONITORS_FILE), r#"{"monitors":[]}"#).unwrap();
         assert!(load(&dir, None).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ok_monitors(json: &str) -> Vec<MonitorSpec> {
+        parse(json, None, None).expect("valid").monitors
+    }
+
+    #[test]
+    fn badges_are_private_by_default_and_slug_is_derived_from_the_name() {
+        let m = ok_monitors(r#"{"monitors":[
+            {"name":"Main Site","kind":"http","target":"https://a.example"},
+            {"name":"My API (v2)!","kind":"http","target":"https://b.example","public":true},
+            {"name":"Pinned","kind":"http","target":"https://c.example","public":true,"slug":"custom-id"}]}"#);
+        assert!(!m[0].public && m[0].slug.is_none());
+        assert_eq!(m[1].slug.as_deref(), Some("my-api-v2"));
+        assert_eq!(m[2].slug.as_deref(), Some("custom-id"));
+    }
+
+    #[test]
+    fn bad_and_duplicate_slugs_are_reported() {
+        let e = errs_of(r#"{"monitors":[
+            {"name":"A","kind":"http","target":"https://a.example","public":true,"slug":"Bad Slug"},
+            {"name":"B","kind":"http","target":"https://b.example","public":true,"slug":"same"},
+            {"name":"C","kind":"http","target":"https://c.example","public":true,"slug":"same"},
+            {"name":"!!!","kind":"http","target":"https://d.example","public":true},
+            {"name":"E","kind":"http","target":"https://e.example","slug":"orphan"}]}"#, None).join("\n");
+        assert!(e.contains("'Bad Slug' must be"), "{e}");
+        assert!(e.contains("slug 'same' is already used by monitor 'B'"), "{e}");
+        assert!(e.contains("cannot derive a slug"), "{e}");
+        assert!(e.contains("only meaningful with"), "{e}");
+    }
+
+    #[test]
+    fn private_monitors_may_share_a_slugified_name() {
+        // Only public monitors need unique slugs: "A b" and "a-b" are fine while neither is public.
+        assert_eq!(ok_monitors(r#"{"monitors":[{"name":"A b","kind":"tcp","target":"h:1"},{"name":"a-b","kind":"tcp","target":"h:2"}]}"#).len(), 2);
     }
 }
