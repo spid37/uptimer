@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Uptimer</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#262b36; --fg:#e6e8ee; --dim:#8b93a5;
+          --up:#2fbf71; --down:#e5484d; --warn:#f5a524; --accent:#5b8def; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f5f6f8; --card:#fff; --line:#e1e4ea; --fg:#171a21; --dim:#667085; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:24px 16px 64px; }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:15px; margin:28px 0 10px; }
+  .banner { flex:1; padding:10px 14px; border-radius:8px; font-weight:600; background:var(--card); border:1px solid var(--line); }
+  .banner.ok { border-color:var(--up); color:var(--up); } .banner.bad { border-color:var(--down); color:var(--down); }
+  button, input, select { font:inherit; color:var(--fg); background:var(--card); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--dim); flex:none; }
+  .dot.up { background:var(--up); } .dot.down { background:var(--down); } .dot.pending, .dot.paused { background:var(--warn); }
+  .name { font-weight:600; } .dim { color:var(--dim); } .grow { flex:1; }
+  .pill { font-size:11px; text-transform:uppercase; letter-spacing:.04em; border:1px solid var(--line); border-radius:99px; padding:1px 8px; color:var(--dim); }
+  .bars { display:flex; gap:2px; height:26px; margin:10px 0 6px; align-items:stretch; }
+  .bars i { flex:1; min-width:2px; border-radius:2px; background:var(--line); }
+  .bars i.up { background:var(--up); } .bars i.down { background:var(--down); }
+  .stats { display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:var(--dim); }
+  .stats b { color:var(--fg); font-weight:600; }
+  table { width:100%; border-collapse:collapse; } td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  form.inline { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .err { color:var(--down); font-size:12px; }
+  details summary { cursor:pointer; color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Uptimer</h1>
+    <div id="banner" class="banner">Loading…</div>
+    <input id="token" type="password" placeholder="admin token" size="14" title="Needed for add / delete actions">
+  </header>
+
+  <div id="monitors"></div>
+
+  <h2>Incidents</h2>
+  <div class="card"><table><thead><tr><th>Service</th><th>Started</th><th>Duration</th><th>Reason</th></tr></thead>
+    <tbody id="incidents"></tbody></table></div>
+
+  <h2>Manage</h2>
+  <div class="card">
+    <details><summary>Add monitor</summary>
+      <form id="addMonitor" class="inline" style="margin-top:10px">
+        <input name="name" placeholder="Name" required>
+        <select name="kind"><option>http</option><option>tcp</option><option>icmp</option><option>grpc</option></select>
+        <input name="target" placeholder="https://… | host:port | host" size="30" required>
+        <input name="interval_s" type="number" min="5" value="60" style="width:80px" title="Interval (s)">
+        <input name="retries" type="number" min="1" value="2" style="width:70px" title="Failures before DOWN">
+        <input name="config" placeholder='config JSON (optional) e.g. {"keyword":"ok"}' size="34">
+        <button>Add</button> <span class="err" id="monErr"></span>
+      </form>
+    </details>
+    <details style="margin-top:10px"><summary>Notification channels</summary>
+      <div id="channels" style="margin:10px 0"></div>
+      <form id="addChannel" class="inline">
+        <input name="name" placeholder="Name" required>
+        <select name="kind"><option>discord</option><option>slack</option><option>email</option></select>
+        <input name="target" placeholder="webhook URL or email address" size="38" required>
+        <button>Add</button> <span class="err" id="chErr"></span>
+      </form>
+    </details>
+  </div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const tokenEl = $('#token');
+tokenEl.value = localStorage.getItem('uptimer_token') || '';
+tokenEl.addEventListener('change', () => localStorage.setItem('uptimer_token', tokenEl.value));
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (tokenEl.value) headers.Authorization = 'Bearer ' + tokenEl.value;
+  const r = await fetch('/api' + path, { ...opts, headers });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r.status === 204 ? null : r.json();
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pct = v => v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(2)) + '%';
+const when = ts => new Date(ts * 1000).toLocaleString();
+function dur(s) {
+  if (s < 60) return s + 's'; if (s < 3600) return Math.floor(s/60) + 'm ' + s%60 + 's';
+  if (s < 86400) return Math.floor(s/3600) + 'h ' + Math.floor(s%3600/60) + 'm';
+  return Math.floor(s/86400) + 'd ' + Math.floor(s%86400/3600) + 'h';
+}
+
+function monitorCard(m) {
+  const bars = Array.from({ length: 60 }, (_, i) => {
+    const c = m.recent[m.recent.length - 60 + i];
+    return `<i class="${c ? (c.ok ? 'up' : 'down') : ''}" title="${c ? esc(when(c.ts)) + (c.ok ? ' · ' + (c.latency_ms ?? '?') + ' ms' : ' · ' + esc(c.error)) : ''}"></i>`;
+  }).join('');
+  return `<div class="card">
+    <div class="row"><span class="dot ${m.status}"></span><span class="name">${esc(m.name)}</span>
+      <span class="pill">${m.kind}</span><span class="dim grow">${esc(m.target)}</span>
+      <span class="dim">${m.status === 'down' && m.open_incident ? 'down for ' + dur(Math.floor(Date.now()/1000) - m.open_incident.started_at) : m.status}</span>
+      <button data-del="${m.id}" title="Delete monitor">✕</button></div>
+    <div class="bars">${bars}</div>
+    <div class="stats">
+      <span>24h <b>${pct(m.uptime_24h)}</b></span><span>7d <b>${pct(m.uptime_7d)}</b></span><span>30d <b>${pct(m.uptime_30d)}</b></span>
+      <span>latency <b>${m.last_latency_ms ?? '–'} ms</b></span><span>every <b>${m.interval_s}s</b></span>
+      ${m.status === 'down' && m.last_error ? `<span class="err">${esc(m.last_error)}</span>` : ''}
+    </div></div>`;
+}
+
+async function refresh() {
+  try {
+    const [mons, incs, chans] = await Promise.all([api('/summary'), api('/incidents?limit=30'), api('/channels')]);
+    const down = mons.filter(m => m.status === 'down').length;
+    const b = $('#banner');
+    b.className = 'banner ' + (mons.length === 0 ? '' : down ? 'bad' : 'ok');
+    b.textContent = mons.length === 0 ? 'No monitors yet — add one below'
+      : down ? `${down} of ${mons.length} services down` : `All ${mons.length} services operational`;
+    $('#monitors').innerHTML = mons.map(monitorCard).join('');
+    $('#incidents').innerHTML = incs.length ? incs.map(i => `<tr><td>${esc(i.monitor_name)}</td><td>${when(i.started_at)}</td>
+      <td>${i.ended_at ? dur(i.ended_at - i.started_at) : '<b style="color:var(--down)">ongoing</b>'}</td><td class="dim">${esc(i.reason)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="dim">No incidents recorded</td></tr>';
+    $('#channels').innerHTML = chans.length ? chans.map(c => `<div class="row" style="margin-bottom:6px"><span class="pill">${c.kind}</span>
+      <span>${esc(c.name)}</span><span class="dim grow">${esc(c.kind === 'email' ? c.target : c.target.replace(/(.{24}).*/, '$1…'))}</span>
+      <button data-test="${c.id}">Test</button><button data-delch="${c.id}">✕</button></div>`).join('')
+      : '<div class="dim">No channels configured</div>';
+  } catch (e) { $('#banner').className = 'banner bad'; $('#banner').textContent = 'Cannot reach backend: ' + e.message; }
+}
+
+document.addEventListener('click', async e => {
+  const t = e.target;
+  try {
+    if (t.dataset.del && confirm('Delete this monitor and its history?')) await api('/monitors/' + t.dataset.del, { method: 'DELETE' });
+    else if (t.dataset.delch) await api('/channels/' + t.dataset.delch, { method: 'DELETE' });
+    else if (t.dataset.test) { await api('/channels/' + t.dataset.test + '/test', { method: 'POST' }); alert('Test notification sent'); }
+    else return;
+    refresh();
+  } catch (err) { alert(err.message); }
+});
+
+$('#addMonitor').addEventListener('submit', async e => {
+  e.preventDefault(); const f = new FormData(e.target); $('#monErr').textContent = '';
+  try {
+    const raw = f.get('config').trim();
+    await api('/monitors', { method: 'POST', body: JSON.stringify({
+      name: f.get('name'), kind: f.get('kind'), target: f.get('target'),
+      interval_s: +f.get('interval_s'), retries: +f.get('retries'), config: raw ? JSON.parse(raw) : {} }) });
+    e.target.reset(); refresh();
+  } catch (err) { $('#monErr').textContent = err.message; }
+});
+$('#addChannel').addEventListener('submit', async e => {
+  e.preventDefault(); const f = new FormData(e.target); $('#chErr').textContent = '';
+  try { await api('/channels', { method: 'POST', body: JSON.stringify(Object.fromEntries(f)) }); e.target.reset(); refresh(); }
+  catch (err) { $('#chErr').textContent = err.message; }
+});
+
+refresh(); setInterval(refresh, 10000);
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+target/
+data/
+monitors.toml
+.env
