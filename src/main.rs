@@ -31,6 +31,27 @@ fn load_or_exit(dir: &Path) -> config::Config {
     }
 }
 
+/// Docker/Swarm stop containers with SIGTERM. As PID 1 the process ignores it unless handled, which meant a
+/// 10s wait and then SIGKILL (exit 137) on every redeploy.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    tracing::info!("shutting down");
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -74,7 +95,9 @@ async fn main() -> anyhow::Result<()> {
 
     let state = Arc::new(AppState {
         pool,
-        http: reqwest::Client::builder().user_agent("uptimer/0.1").build()?,
+        // The default client has no timeout; a hung webhook would otherwise stall alerting indefinitely.
+        // Monitor checks set their own per-request timeout, which overrides this.
+        http: reqwest::Client::builder().user_agent("uptimer/0.1").timeout(Duration::from_secs(15)).build()?,
         smtp: cfg.smtp.clone(),
         retention_days: env::var("UPTIMER_RETENTION_DAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(90),
         tasks: Mutex::new(HashMap::new()),
@@ -99,9 +122,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
     axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
 }

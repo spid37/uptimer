@@ -1,0 +1,8 @@
+target/
+.git/
+data/
+.env
+config/channels.json
+config/*.local.json
+docs/
+brand/source/

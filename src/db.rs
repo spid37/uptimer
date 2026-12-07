@@ -110,6 +110,14 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            if !m.enabled {
+                // A paused monitor is not "down": don't leave its incident open (and "Open" on the dashboard) forever.
+                sqlx::query("UPDATE incidents SET ended_at=? WHERE monitor_id=? AND ended_at IS NULL")
+                    .bind(ts)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             report.updated += 1;
         } else {
             sqlx::query(
@@ -377,5 +385,17 @@ mod tests {
         let c = Channel { name: "n".into(), kind: "discord".into(), target: "https://secret".into(), enabled: true };
         let json = serde_json::to_string(&c).unwrap();
         assert!(!json.contains("secret") && !json.contains("target"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn disabling_a_monitor_closes_its_open_incident() {
+        let pool = pool("disable").await;
+        let mut cfg = cfg(vec![spec("a", "h:1")], vec![]);
+        sync_config(&pool, &cfg).await.unwrap();
+        let id = list_monitors(&pool).await.unwrap()[0].id;
+        start_incident(&pool, id, "down").await.unwrap();
+        cfg.monitors[0].enabled = false;
+        sync_config(&pool, &cfg).await.unwrap();
+        assert!(open_incident(&pool, id).await.unwrap().is_none());
     }
 }

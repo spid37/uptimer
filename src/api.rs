@@ -50,7 +50,45 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api", api)
         .fallback(static_file)
+        .layer(axum::middleware::map_response(security_headers))
         .with_state(state)
+}
+
+/// Defence in depth for the public dashboard. The page uses inline script/style, so CSP allows 'unsafe-inline'
+/// but still blocks third-party loads, framing, and form posts.
+async fn security_headers(mut resp: Response) -> Response {
+    let h = resp.headers_mut();
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+             img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+    );
+    resp
+}
+
+/// The API is public, so never echo credentials or tokens embedded in a monitor URL
+/// (`https://user:pass@host/?token=...`). Shown: scheme, host, path.
+fn redact_target(target: &str) -> String {
+    match url::Url::parse(target) {
+        Ok(mut u) if !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.set_query(None);
+            u.set_fragment(None);
+            u.to_string()
+        }
+        _ => target.to_string(),
+    }
+}
+
+fn public(mut m: Monitor) -> Monitor {
+    m.target = redact_target(&m.target);
+    m
 }
 
 #[derive(Serialize)]
@@ -94,18 +132,18 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
             uptime_30d: db::uptime(&st.pool, m.id, now - 30 * 86_400).await?,
             open_incident,
             recent,
-            monitor: m,
+            monitor: public(m),
         });
     }
     Ok(Json(out))
 }
 
 async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<Monitor>>> {
-    Ok(Json(db::list_monitors(&st.pool).await?))
+    Ok(Json(db::list_monitors(&st.pool).await?.into_iter().map(public).collect()))
 }
 
 async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<Monitor>> {
-    db::get_monitor(&st.pool, id).await?.map(Json).ok_or_else(not_found)
+    db::get_monitor(&st.pool, id).await?.map(|m| Json(public(m))).ok_or_else(not_found)
 }
 
 #[derive(Deserialize)]
@@ -142,6 +180,12 @@ struct Assets;
 async fn static_file(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
+    // Only extension-less paths fall back to the dashboard. A missing /assets/x.svg must be a 404: a cached
+    // HTML body served as an image (or font) is broken for as long as a CDN keeps it.
+    let is_file_like = path.rsplit('/').next().is_some_and(|f| f.contains('.'));
+    if is_file_like && Assets::get(path).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match Assets::get(path).or_else(|| Assets::get("index.html")) {
         Some(file) => {
             let mime = mime_guess::from_path(if Assets::get(path).is_some() { path } else { "index.html" })
@@ -214,6 +258,14 @@ mod tests {
         assert_eq!(code(c.get(format!("{base}/api/nope")).send().await.unwrap()), 404);
     }
 
+    #[test]
+    fn redacts_credentials_and_query_from_public_targets() {
+        assert_eq!(redact_target("https://user:pw@host.example/path?token=abc#x"), "https://host.example/path");
+        assert_eq!(redact_target("https://s3r.dev"), "https://s3r.dev");
+        assert_eq!(redact_target("db.internal:5432"), "db.internal:5432");
+        assert_eq!(redact_target("192.168.1.10"), "192.168.1.10");
+    }
+
     #[tokio::test]
     async fn serves_dashboard_assets_and_falls_back_to_index() {
         let base = serve().await;
@@ -224,8 +276,12 @@ mod tests {
         assert!(r.headers()["cache-control"].to_str().unwrap().contains("max-age"));
         let r = c.get(format!("{base}/assets/fonts/inter-400.woff2")).send().await.unwrap();
         assert_eq!(r.status().as_u16(), 200);
+        let r = c.get(format!("{base}/assets/nope.svg")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 404, "missing asset must not return the HTML page");
         let r = c.get(format!("{base}/some/unknown/page")).send().await.unwrap();
         assert!(r.headers().get("cache-control").is_none());
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+        assert!(r.headers()["content-security-policy"].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert!(r.text().await.unwrap().contains("uptimer"));
     }
 }

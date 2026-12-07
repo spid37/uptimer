@@ -36,8 +36,28 @@ pub async fn run(client: &reqwest::Client, m: &Monitor) -> CheckResult {
             other => CheckResult::down(format!("unknown monitor kind '{other}'")),
         }
     };
-    match tokio::time::timeout(timeout + Duration::from_secs(2), fut).await {
+    let mut r = match tokio::time::timeout(timeout + Duration::from_secs(2), fut).await {
         Ok(r) => r,
         Err(_) => CheckResult::down("check timed out"),
+    };
+    // Error text can come from the remote end (e.g. a gRPC status message). It is stored, logged, shown on the
+    // public dashboard and sent to chat, so strip control characters (log forging) and bound the length.
+    if let Some(e) = r.error.take() {
+        r.error = Some(sanitize(&e));
+    }
+    r
+}
+
+fn sanitize(s: &str) -> String {
+    let clean: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if clean.chars().count() > 300 { clean.chars().take(300).collect::<String>() + "…" } else { clean }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    #[test]
+    fn strips_control_chars_and_truncates() {
+        assert_eq!(super::sanitize("a\nb\r\x1b[31mc"), "a b  [31mc");
+        assert_eq!(super::sanitize(&"x".repeat(500)).chars().count(), 301);
     }
 }

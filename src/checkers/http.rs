@@ -15,17 +15,30 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
     let start = Instant::now();
     let resp = match client.request(method, &m.target).timeout(timeout).send().await {
         Ok(r) => r,
-        Err(e) => return CheckResult::down(describe(&e)),
+        Err(e) => return CheckResult::down(describe(e)),
     };
     let status = resp.status().as_u16();
     if !status_matches(expected, status) {
         return CheckResult::down(format!("unexpected status {status} (expected {expected})"));
     }
     if let Some(kw) = keyword {
-        match resp.text().await {
-            Ok(body) if body.contains(kw) => {}
-            Ok(_) => return CheckResult::down(format!("keyword '{kw}' not found in response")),
-            Err(e) => return CheckResult::down(format!("reading body failed: {e}")),
+        // Read at most 1 MiB: a misbehaving endpoint must not be able to exhaust memory.
+        let mut resp = resp;
+        let mut body = Vec::new();
+        loop {
+            match resp.chunk().await {
+                Ok(Some(c)) => {
+                    body.extend_from_slice(&c);
+                    if body.len() >= 1 << 20 || String::from_utf8_lossy(&body).contains(kw) {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => return CheckResult::down(format!("reading body failed: {}", e.without_url())),
+            }
+        }
+        if !String::from_utf8_lossy(&body).contains(kw) {
+            return CheckResult::down(format!("keyword '{kw}' not found in response"));
         }
     }
     CheckResult::up(start)
@@ -33,12 +46,14 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
 
 /// Render the error with its full cause chain; reqwest's top-level message
 /// alone ("builder error", "error sending request") hides the real reason.
-fn describe(e: &reqwest::Error) -> String {
+fn describe(e: reqwest::Error) -> String {
+    // reqwest embeds the request URL in its message; monitor URLs may carry tokens and this text is public.
+    let e = e.without_url();
     if e.is_timeout() {
         return "request timed out".into();
     }
     let mut msg = e.to_string();
-    let mut source = std::error::Error::source(e);
+    let mut source = std::error::Error::source(&e);
     while let Some(cause) = source {
         msg.push_str(": ");
         msg.push_str(&cause.to_string());
@@ -97,7 +112,7 @@ mod error_tests {
     #[tokio::test]
     async fn builder_error_includes_cause() {
         let err = reqwest::Client::new().get("s3r.dev").send().await.unwrap_err();
-        let msg = super::describe(&err);
+        let msg = super::describe(err);
         assert!(msg.contains("relative URL without a base"), "got: {msg}");
     }
 }

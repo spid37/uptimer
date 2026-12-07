@@ -40,15 +40,18 @@ pub async fn dispatch(state: &AppState, m: &Monitor, e: Event) {
     };
     let wanted = |c: &Channel| c.enabled && m.channels.as_ref().is_none_or(|names| names.contains(&c.name));
     for c in channels.into_iter().filter(wanted) {
-        if let Err(err) = send(state, &c, &subject, &body).await {
-            tracing::error!(channel = %c.name, "notification failed: {err:#}");
+        // Bounded so one hung channel can neither stall the probe loop nor starve the other channels.
+        match tokio::time::timeout(std::time::Duration::from_secs(30), send(state, &c, &subject, &body)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::error!(channel = %c.name, "notification failed: {err:#}"),
+            Err(_) => tracing::error!(channel = %c.name, "notification timed out"),
         }
     }
 }
 
 async fn send(state: &AppState, c: &Channel, subject: &str, body: &str) -> anyhow::Result<()> {
     match c.kind.as_str() {
-        "discord" => post(state, &c.target, serde_json::json!({ "content": body })).await,
+        "discord" => post(state, &c.target, serde_json::json!({ "content": body, "allowed_mentions": { "parse": [] } })).await,
         "slack" => post(state, &c.target, serde_json::json!({ "text": body })).await,
         "email" => email(state, &c.target, subject, body).await,
         other => bail!("unknown channel kind '{other}'"),
