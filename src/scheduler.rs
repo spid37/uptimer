@@ -1,0 +1,203 @@
+use crate::{
+    checkers, db,
+    db::Monitor,
+    notify::{self, Event},
+    state::AppState,
+};
+use std::{sync::Arc, time::Duration};
+use tokio::time::{MissedTickBehavior, interval, sleep};
+
+/// (Re)start the probe loop for one monitor, replacing any running loop.
+pub fn spawn(state: &Arc<AppState>, m: Monitor) {
+    stop(state, m.id);
+    if !m.enabled {
+        return;
+    }
+    let id = m.id;
+    let handle = tokio::spawn(run_monitor(state.clone(), m));
+    state.tasks.lock().unwrap().insert(id, handle);
+}
+
+pub fn stop(state: &AppState, id: i64) {
+    if let Some(h) = state.tasks.lock().unwrap().remove(&id) {
+        h.abort();
+    }
+}
+
+pub async fn start_all(state: &Arc<AppState>) -> anyhow::Result<()> {
+    for m in db::list_monitors(&state.pool).await? {
+        spawn(state, m);
+    }
+    Ok(())
+}
+
+pub struct Tracker {
+    pub open: Option<i64>,
+    pub failures: i64,
+}
+
+/// Apply one check result: store it, open/close incidents, and fire alerts.
+pub async fn step(state: &AppState, m: &Monitor, t: &mut Tracker, r: checkers::CheckResult) {
+    let threshold = m.retries.max(1);
+    if let Err(e) = db::insert_check(&state.pool, m.id, r.ok, r.latency_ms, r.error.as_deref()).await {
+        tracing::error!(monitor = %m.name, "failed to store check: {e}");
+    }
+
+    if r.ok {
+        t.failures = 0;
+        if let Some(incident_id) = t.open.take() {
+            match db::end_incident(&state.pool, incident_id).await {
+                Ok(started) => {
+                    let secs = (db::now() - started).max(0);
+                    tracing::info!(monitor = %m.name, "recovered after {secs}s");
+                    notify::dispatch(state, m, Event::Recovered { downtime_secs: secs }).await;
+                }
+                Err(e) => tracing::error!(monitor = %m.name, "failed to close incident: {e}"),
+            }
+        }
+    } else {
+        t.failures += 1;
+        let reason = r.error.unwrap_or_else(|| "check failed".into());
+        tracing::warn!(monitor = %m.name, failures = t.failures, "check failed: {reason}");
+        if t.open.is_none() && t.failures >= threshold {
+            match db::start_incident(&state.pool, m.id, &reason).await {
+                Ok(id) => {
+                    t.open = Some(id);
+                    notify::dispatch(state, m, Event::Down { reason }).await;
+                }
+                Err(e) => tracing::error!(monitor = %m.name, "failed to open incident: {e}"),
+            }
+        }
+    }
+}
+
+async fn run_monitor(state: Arc<AppState>, m: Monitor) {
+    let open = db::open_incident(&state.pool, m.id).await.ok().flatten().map(|i| i.id);
+    let mut tracker = Tracker { failures: if open.is_some() { m.retries.max(1) } else { 0 }, open };
+
+    // Spread start-up load so every monitor doesn't fire in the same instant.
+    let jitter = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_millis() as u64 % 3000)
+        .unwrap_or(0);
+    sleep(Duration::from_millis(jitter)).await;
+
+    let mut tick = interval(Duration::from_secs(m.interval_s.max(5) as u64));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let r = checkers::run(&state.http, &m).await;
+        step(&state, &m, &mut tracker, r).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkers::CheckResult;
+    use axum::{Router, extract::State, routing::post};
+    use std::sync::Mutex;
+
+    async fn test_state(name: &str) -> Arc<AppState> {
+        let path = std::env::temp_dir().join(format!("uptimer-test-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+        Arc::new(AppState {
+            pool,
+            http: reqwest::Client::new(),
+            token: None,
+            smtp: None,
+            retention_days: 90,
+            tasks: Mutex::new(Default::default()),
+        })
+    }
+
+    /// Local webhook that records every body it receives.
+    async fn mock_webhook() -> (String, Arc<Mutex<Vec<String>>>) {
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/hook", post(|State(h): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
+                h.lock().unwrap().push(body);
+            }))
+            .with_state(hits.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        (url, hits)
+    }
+
+    async fn setup(name: &str, retries: i64) -> (Arc<AppState>, Monitor, Arc<Mutex<Vec<String>>>) {
+        let st = test_state(name).await;
+        let (url, hits) = mock_webhook().await;
+        db::insert_channel(&st.pool, &db::ChannelInput {
+            name: "t".into(), kind: "discord".into(), target: url, enabled: Some(true),
+        }).await.unwrap();
+        let id = db::insert_monitor(&st.pool, &db::MonitorInput {
+            name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(),
+            interval_s: Some(5), timeout_s: Some(1), retries: Some(retries), config: None, enabled: Some(true),
+        }).await.unwrap();
+        let m = db::get_monitor(&st.pool, id).await.unwrap().unwrap();
+        (st, m, hits)
+    }
+
+    fn ok() -> CheckResult { CheckResult { ok: true, latency_ms: Some(5), error: None } }
+
+    #[tokio::test]
+    async fn down_then_up_makes_one_incident_and_one_alert_each() {
+        let (st, m, hits) = setup("flow", 2).await;
+        let mut t = Tracker { open: None, failures: 0 };
+
+        step(&st, &m, &mut t, ok()).await;
+        step(&st, &m, &mut t, CheckResult::down("boom")).await;
+        assert!(hits.lock().unwrap().is_empty(), "one failure must not alert (retries=2)");
+        assert!(db::open_incident(&st.pool, m.id).await.unwrap().is_none());
+
+        step(&st, &m, &mut t, CheckResult::down("boom")).await;
+        step(&st, &m, &mut t, CheckResult::down("boom")).await; // still down: no duplicate
+        assert_eq!(hits.lock().unwrap().len(), 1);
+        assert!(hits.lock().unwrap()[0].contains("DOWN"));
+        assert!(db::open_incident(&st.pool, m.id).await.unwrap().is_some());
+
+        step(&st, &m, &mut t, ok()).await;
+        step(&st, &m, &mut t, ok()).await;
+        {
+            let h = hits.lock().unwrap();
+            assert_eq!(h.len(), 2);
+            assert!(h[1].contains("UP"));
+        }
+
+        let incs = db::list_incidents(&st.pool, 10).await.unwrap();
+        assert_eq!(incs.len(), 1);
+        assert!(incs[0].ended_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn blip_below_threshold_never_alerts() {
+        let (st, m, hits) = setup("blip", 3).await;
+        let mut t = Tracker { open: None, failures: 0 };
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        step(&st, &m, &mut t, ok()).await;
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        assert!(hits.lock().unwrap().is_empty());
+        assert!(db::list_incidents(&st.pool, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn real_tcp_checker_sees_listener_come_and_go() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let st = test_state("tcp").await;
+        let mut m = Monitor {
+            id: 1, name: "x".into(), kind: "tcp".into(), target: addr, interval_s: 5, timeout_s: 1,
+            retries: 1, config: serde_json::json!({}), enabled: true,
+        };
+        assert!(checkers::run(&st.http, &m).await.ok);
+        drop(l);
+        let r = checkers::run(&st.http, &m).await;
+        assert!(!r.ok && r.error.is_some());
+        m.kind = "bogus".into();
+        assert!(!checkers::run(&st.http, &m).await.ok);
+    }
+}

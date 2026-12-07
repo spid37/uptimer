@@ -1,0 +1,18 @@
+services:
+  uptimer:
+    build: .
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    cap_add: [NET_RAW]            # required for ICMP ping
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+    environment:
+      UPTIMER_TOKEN: ${UPTIMER_TOKEN:?set an admin token}
+      UPTIMER_SMTP_URL: ${UPTIMER_SMTP_URL:-}     # e.g. smtps://user:pass@smtp.example.com:465
+      UPTIMER_SMTP_FROM: ${UPTIMER_SMTP_FROM:-}   # e.g. Uptimer <alerts@example.com>
+      UPTIMER_SEED: /config/monitors.toml
+    volumes:
+      - uptimer-data:/data
+      - ./monitors.toml:/config/monitors.toml:ro
+volumes:
+  uptimer-data:
