@@ -148,6 +148,9 @@ async fn static_file(uri: Uri) -> Response {
                 .first_or_octet_stream();
             let mut resp = Response::new(Body::from(file.data.into_owned()));
             resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap());
+            if path.starts_with("assets/") && Assets::get(path).is_some() {
+                resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+            }
             resp
         }
         None => StatusCode::NOT_FOUND.into_response(),
@@ -163,7 +166,9 @@ mod tests {
     const SECRET: &str = "https://discord.com/api/webhooks/123/TOP-SECRET-TOKEN";
 
     async fn serve() -> String {
-        let path = std::env::temp_dir().join(format!("uptimer-api-test-{}.db", std::process::id()));
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("uptimer-api-test-{}-{n}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let cfg = Config {
@@ -207,5 +212,20 @@ mod tests {
         assert_eq!(code(c.delete(format!("{base}/api/monitors/1")).send().await.unwrap()), 405);
         assert_eq!(code(c.delete(format!("{base}/api/channels/1")).send().await.unwrap()), 404);
         assert_eq!(code(c.get(format!("{base}/api/nope")).send().await.unwrap()), 404);
+    }
+
+    #[tokio::test]
+    async fn serves_dashboard_assets_and_falls_back_to_index() {
+        let base = serve().await;
+        let c = reqwest::Client::new();
+        let r = c.get(format!("{base}/assets/wordmark.svg")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        assert_eq!(r.headers()["content-type"], "image/svg+xml");
+        assert!(r.headers()["cache-control"].to_str().unwrap().contains("max-age"));
+        let r = c.get(format!("{base}/assets/fonts/inter-400.woff2")).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        let r = c.get(format!("{base}/some/unknown/page")).send().await.unwrap();
+        assert!(r.headers().get("cache-control").is_none());
+        assert!(r.text().await.unwrap().contains("uptimer"));
     }
 }

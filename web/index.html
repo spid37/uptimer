@@ -3,101 +3,239 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Uptimer</title>
+<title>uptimer status</title>
+<link rel="icon" type="image/png" href="/assets/app-icon-navy.png">
+<link rel="apple-touch-icon" href="/assets/app-icon-navy.png">
+<meta name="theme-color" content="#F4F7F6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B0F1A" media="(prefers-color-scheme: dark)">
 <style>
-  :root { --bg:#0f1115; --card:#181b22; --line:#262b36; --fg:#e6e8ee; --dim:#8b93a5;
-          --up:#2fbf71; --down:#e5484d; --warn:#f5a524; --accent:#5b8def; }
-  @media (prefers-color-scheme: light) {
-    :root { --bg:#f5f6f8; --card:#fff; --line:#e1e4ea; --fg:#171a21; --dim:#667085; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui,sans-serif; }
-  main { max-width:1000px; margin:0 auto; padding:24px 16px 64px; }
-  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
-  h1 { font-size:20px; margin:0; } h2 { font-size:15px; margin:28px 0 10px; }
-  .banner { flex:1; padding:10px 14px; border-radius:8px; font-weight:600; background:var(--card); border:1px solid var(--line); }
-  .banner.ok { border-color:var(--up); color:var(--up); } .banner.bad { border-color:var(--down); color:var(--down); }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:10px; }
-  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  .dot { width:10px; height:10px; border-radius:50%; background:var(--dim); flex:none; }
-  .dot.up { background:var(--up); } .dot.down { background:var(--down); } .dot.pending, .dot.paused { background:var(--warn); }
-  .name { font-weight:600; } .dim { color:var(--dim); } .grow { flex:1; }
-  .pill { font-size:11px; text-transform:uppercase; letter-spacing:.04em; border:1px solid var(--line); border-radius:99px; padding:1px 8px; color:var(--dim); }
-  .bars { display:flex; gap:2px; height:26px; margin:10px 0 6px; align-items:stretch; }
-  .bars i { flex:1; min-width:2px; border-radius:2px; background:var(--line); }
-  .bars i.up { background:var(--up); } .bars i.down { background:var(--down); }
-  .stats { display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:var(--dim); }
-  .stats b { color:var(--fg); font-weight:600; }
-  table { width:100%; border-collapse:collapse; } td, th { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
-  th { color:var(--dim); font-weight:500; font-size:12px; }
-  .err { color:var(--down); font-size:12px; }
-  footer { margin-top:28px; font-size:12px; color:var(--dim); }
+@font-face{font-family:'Inter';font-weight:400;font-style:normal;font-display:swap;src:url(/assets/fonts/inter-400.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:500;font-style:normal;font-display:swap;src:url(/assets/fonts/inter-500.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:600;font-style:normal;font-display:swap;src:url(/assets/fonts/inter-600.woff2) format('woff2')}
+@font-face{font-family:'Inter';font-weight:700;font-style:normal;font-display:swap;src:url(/assets/fonts/inter-700.woff2) format('woff2')}
+@font-face{font-family:'Nunito';font-weight:800;font-style:normal;font-display:swap;src:url(/assets/fonts/nunito-800.woff2) format('woff2')}
+@font-face{font-family:'JetBrains Mono';font-weight:500;font-style:normal;font-display:swap;src:url(/assets/fonts/jbmono-500.woff2) format('woff2')}
+:root{--navy:#0B2150;--mint:#5FE3B0;--mintfill:#8EE6C9;--coral:#FF6B5E;}
+:root{--bg:#F4F7F6;--card:#FFFFFF;--line:#E2E8EE;--text:#0B2150;--muted:#5D6B85;--none:#DDE3EA;--pill:#EEF2F7;--okbg:linear-gradient(135deg,#DDF8EE,#F2FCF8);--badbg:linear-gradient(135deg,#FFE3E0,#FFF4F2)}
+@media (prefers-color-scheme:dark){:root{--bg:#0B0F1A;--card:#121A2B;--line:#1E2A42;--text:#EEF3F8;--muted:#8A97AD;--none:#26324A;--pill:#1B2740;--okbg:linear-gradient(135deg,rgba(95,227,176,.16),rgba(95,227,176,.04));--badbg:linear-gradient(135deg,rgba(255,107,94,.20),rgba(255,107,94,.05))}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:720px;margin:0 auto;padding:36px 24px 48px}
+.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:28px}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none}
+.brand img.mark{height:44px}
+.brand img.wm{height:30px;width:auto;display:block}
+img.wm.sm{height:15px;width:auto;display:inline-block;vertical-align:-0.22em}
+.updated{color:var(--muted);font-size:13px}
+.hero{display:flex;align-items:center;gap:24px;border-radius:20px;padding:22px 28px 22px 20px;margin-bottom:34px;border:1.5px solid}
+.hero.ok{background:var(--okbg);border-color:rgba(95,227,176,.55)}
+.hero.bad{background:var(--badbg);border-color:rgba(255,107,94,.65)}
+.hero .mascot{height:124px;flex:none}
+.hero.bad .mascot{height:150px;margin:-8px 4px -8px 6px}
+.hero h1{margin:2px 0 4px;font:800 32px/1.1 Nunito,sans-serif;letter-spacing:-.4px}
+.hero .sub{margin:0;color:var(--muted);font-size:15px}
+.eyebrow{margin:0;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;display:flex;align-items:center;gap:8px}
+.hero.ok .eyebrow{color:#2DBF8A}
+.hero.bad .eyebrow{color:#E5483B}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.dot.up{background:var(--mint);box-shadow:0 0 0 4px rgba(95,227,176,.18)}
+.dot.down{background:var(--coral);box-shadow:0 0 0 4px rgba(255,107,94,.2)}
+.sec{display:flex;align-items:baseline;justify-content:space-between;margin:0 2px 12px}
+.sec h2{margin:0;font:800 19px Nunito,sans-serif}
+.sec span{color:var(--muted);font-size:13px}
+.sec .open-count{color:var(--coral);font-weight:600}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;margin-bottom:14px}
+
+.card.svc.down{border-color:rgba(255,107,94,.5)}
+.card+.sec{margin-top:22px}
+.svc-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;min-width:0}
+.svc-name{font-weight:700;font-size:16px}
+.pill{font-size:11px;font-weight:600;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:var(--pill);color:var(--muted)}
+.url{color:var(--muted);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.state{margin-left:auto;font-weight:700;font-size:13px;padding:3px 10px;border-radius:999px;flex:none}
+.state.up{color:#14996A;background:rgba(95,227,176,.18)}
+.state.down{color:#fff;background:var(--coral)}
+.bars{display:flex;gap:3px;height:30px}
+.b{flex:1;border-radius:3px;background:var(--none)}
+.b.up{background:var(--mint)} .b.down{background:var(--coral)}
+.axis{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;margin:6px 0 14px}
+.stats{display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}
+.stat{display:flex;gap:6px;align-items:baseline;font-size:13px;padding:4px 10px;border-radius:8px;background:var(--pill)}
+.stat span{color:var(--muted)} .stat strong{font-weight:600;font-variant-numeric:tabular-nums}
+.stat strong.warn{color:#E5483B}
+.empty{display:flex;align-items:center;gap:18px;padding:20px 22px}
+.empty img{height:64px}
+.empty strong{display:block;font:800 17px Nunito,sans-serif}
+.empty span{color:var(--muted);font-size:14px}
+.tbl{padding:0;overflow:hidden}
+.thead,.row{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;padding:12px 20px;align-items:center}
+.thead{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--line)}
+.row{font-size:14px;padding:14px 20px}
+.row.open{background:linear-gradient(90deg,rgba(255,107,94,.10),transparent 60%);box-shadow:inset 3px 0 0 var(--coral)}
+.c-svc{display:flex;align-items:center;gap:9px;font-weight:700}
+.tag{font-size:11px;font-weight:700;color:var(--coral);border:1px solid rgba(255,107,94,.6);border-radius:999px;padding:1px 8px}
+.row em{display:none}
+code{font:500 13px 'JetBrains Mono',ui-monospace,monospace}
+.c-why code{background:var(--pill);padding:2px 7px;border-radius:6px}
+footer{margin-top:34px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.9}
+footer code{font-size:12px}
+.nw{white-space:nowrap}
+.pow{opacity:.85}
+@media (max-width:600px){
+ .wrap{padding:20px 16px 36px}
+ .top{margin-bottom:20px} .brand img.mark{height:36px} .brand img.wm{height:24px} img.wm.sm{height:13px} .updated{font-size:12px}
+ .hero{gap:14px;padding:16px 16px 16px 12px;border-radius:18px;margin-bottom:26px}
+ .hero .mascot{height:84px}
+ .hero.bad .mascot{height:104px;margin:-4px 2px -4px 4px}
+ .hero h1{font-size:24px} .hero .sub{font-size:13.5px}
+ .eyebrow{font-size:11px}
+ .card{padding:14px 14px;border-radius:14px}
+ .svc-head{flex-wrap:wrap;row-gap:4px;gap:8px}
+ .url{order:5;flex-basis:100%;padding-left:17px;font-size:13px}
+ .b:nth-child(-n+30){display:none}
+ .ax-l::before{content:"30 min ago"} .win::before{content:"30 min"} .c-start small{display:none}
+ .bars{gap:3px;height:28px}
+ .stats{gap:6px} .stat{font-size:12px;padding:3px 8px}
+ .thead{display:none}
+ .row{grid-template-columns:1fr 1fr;row-gap:8px;padding:14px}
+ .c-svc{grid-column:1/-1}
+ .row em{display:block;font-style:normal;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+ .c-why{grid-column:1/-1}
+ .card.tbl{padding:0}
+ .empty{padding:16px} .empty img{height:52px}
+ footer{font-size:11.5px}
+}
+
+.ax-l::before{content:"60 min ago"}
+.win::before{content:"60 min"}
+.c-start small{color:var(--muted);margin-left:6px}
+.card,.row>*,.hero>div{min-width:0}
+.c-why code{overflow-wrap:anywhere}
+.hero.none{background:var(--card);border-color:var(--line)}
+.err-note{color:var(--coral);font-size:12px;margin:-6px 0 12px}
+.b{min-width:2px}
+.dot.none{background:var(--none)}
+.hero.bad .mascot{width:auto}
+@media (prefers-color-scheme:light){.card{box-shadow:0 1px 2px rgba(11,33,80,.05)}}
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>Uptimer</h1>
-    <div id="banner" class="banner">Loading…</div>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="/"><picture><source media="(prefers-color-scheme: dark)" srcset="/assets/mascot-hero-sticker@2x.png"><img class="mark" src="/assets/mascot-hero@2x.png" alt=""></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="/assets/wordmark-white.svg"><img class="wm" src="/assets/wordmark.svg" alt="uptimer"></picture></a>
+    <span class="updated" id="updated">Status</span>
   </header>
-
+  <section class="hero none" id="hero"><div><p class="eyebrow">Loading</p><h1>Checking…</h1></div></section>
+  <div class="sec"><h2>Services</h2><span id="svc-count"></span></div>
   <div id="monitors"></div>
-
-  <h2>Incidents</h2>
-  <div class="card"><table><thead><tr><th>Service</th><th>Started</th><th>Duration</th><th>Reason</th></tr></thead>
-    <tbody id="incidents"></tbody></table></div>
-
-  <footer id="footer"></footer>
-</main>
-
+  <div class="sec"><h2>Incidents</h2><span id="inc-count"></span></div>
+  <div id="incidents"></div>
+  <footer>
+    <span id="footer"></span><br>
+    <span class="pow">Powered by <picture><source media="(prefers-color-scheme: dark)" srcset="/assets/wordmark-white.svg"><img class="wm sm" src="/assets/wordmark.svg" alt="uptimer"></picture></span>
+  </footer>
+</div>
 <script>
 const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path) {
   const r = await fetch('/api' + path);
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
   return r.json();
 }
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const pct = v => v == null ? '–' : (v >= 99.995 ? '100' : v.toFixed(2)) + '%';
+// Mascot that swaps to the white-edged sticker cut in dark mode.
+const mascot = (name, cls) => `<picture><source media="(prefers-color-scheme: dark)" srcset="/assets/${name}-sticker@2x.png"><img class="${cls}" src="/assets/${name}@2x.png" alt=""></picture>`;
+const wordmark = cls => `<picture><source media="(prefers-color-scheme: dark)" srcset="/assets/wordmark-white.svg"><img class="wm ${cls || ''}" src="/assets/wordmark.svg" alt="uptimer"></picture>`;
+
+const pct = v => v == null ? '—' : (v >= 99.995 ? '100' : v.toFixed(2)) + '%';
+const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
 const when = ts => new Date(ts * 1000).toLocaleString();
+const now = () => Math.floor(Date.now() / 1000);
 function dur(s) {
-  if (s < 60) return s + 's'; if (s < 3600) return Math.floor(s/60) + 'm ' + s%60 + 's';
-  if (s < 86400) return Math.floor(s/3600) + 'h ' + Math.floor(s%3600/60) + 'm';
-  return Math.floor(s/86400) + 'd ' + Math.floor(s%86400/3600) + 'h';
+  s = Math.max(0, s);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + ' min';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
+  return Math.floor(s / 86400) + 'd ' + Math.floor(s % 86400 / 3600) + 'h';
 }
+const ago = ts => dur(now() - ts) + ' ago';
 
 function monitorCard(m) {
   const bars = Array.from({ length: 60 }, (_, i) => {
     const c = m.recent[m.recent.length - 60 + i];
-    return `<i class="${c ? (c.ok ? 'up' : 'down') : ''}" title="${c ? esc(when(c.ts)) + (c.ok ? ' · ' + (c.latency_ms ?? '?') + ' ms' : ' · ' + esc(c.error)) : ''}"></i>`;
+    const tip = c ? esc(when(c.ts)) + (c.ok ? ' · ' + (c.latency_ms ?? '?') + ' ms' : ' · ' + esc(c.error)) : '';
+    return `<i class="b ${c ? (c.ok ? 'up' : 'down') : 'none'}" title="${tip}"></i>`;
   }).join('');
-  return `<div class="card">
-    <div class="row"><span class="dot ${m.status}"></span><span class="name">${esc(m.name)}</span>
-      <span class="pill">${m.kind}</span><span class="dim grow">${esc(m.target)}</span>
-      <span class="dim">${m.status === 'down' && m.open_incident ? 'down for ' + dur(Math.floor(Date.now()/1000) - m.open_incident.started_at) : m.status}</span></div>
+  const down = m.status === 'down';
+  const st = down ? 'down' : 'up';
+  const label = m.status === 'up' ? 'up' : m.status === 'down' ? 'down' : m.status;
+  return `<article class="card svc ${down ? 'down' : ''}">
+    <div class="svc-head"><span class="dot ${st}"></span><span class="svc-name">${esc(m.name)}</span>
+      <span class="pill">${esc(m.kind.toUpperCase())}</span><span class="url">${esc(m.target)}</span>
+      <span class="state ${st}">${esc(label)}</span></div>
     <div class="bars">${bars}</div>
+    <div class="axis"><span class="ax-l"></span><span>now</span></div>
     <div class="stats">
-      <span>24h <b>${pct(m.uptime_24h)}</b></span><span>7d <b>${pct(m.uptime_7d)}</b></span><span>30d <b>${pct(m.uptime_30d)}</b></span>
-      <span>latency <b>${m.last_latency_ms ?? '–'} ms</b></span><span>every <b>${m.interval_s}s</b></span>
-      ${m.status === 'down' && m.last_error ? `<span class="err">${esc(m.last_error)}</span>` : ''}
-    </div></div>`;
+      <div class="stat"><span>24h</span><strong class="${down ? 'warn' : ''}">${pct(m.uptime_24h)}</strong></div>
+      <div class="stat"><span>7d</span><strong>${pct(m.uptime_7d)}</strong></div>
+      <div class="stat"><span>30d</span><strong>${pct(m.uptime_30d)}</strong></div>
+      <div class="stat"><span>latency</span><strong>${m.last_latency_ms == null ? '—' : m.last_latency_ms + ' ms'}</strong></div>
+      <div class="stat"><span>every</span><strong>${m.interval_s}s</strong></div>
+    </div></article>`;
+}
+
+function hero(mons, incs) {
+  if (!mons.length) return `<section class="hero none"><div><p class="eyebrow">No monitors</p><h1>Nothing to watch yet</h1><p class="sub">Add monitors to monitors.json and restart.</p></div></section>`;
+  const down = mons.filter(m => m.status === 'down');
+  if (down.length) {
+    const first = down[0], oi = first.open_incident;
+    const title = down.length === 1 ? `${esc(first.name)} is down` : `${down.length} of ${mons.length} services are down`;
+    const sub = down.length === 1
+      ? `${oi ? `Down since ${clock(oi.started_at)}, ${dur(now() - oi.started_at)} ago. ` : ''}${first.last_error ? 'Last response: ' + esc(first.last_error) + '.' : ''}`
+      : esc(down.map(m => m.name).join(', ')) + ' not answering.';
+    return `<section class="hero bad">${mascot('mascot-down', 'mascot')}<div>
+      <p class="eyebrow"><span class="dot down"></span>${down.length} of ${mons.length} service${mons.length === 1 ? '' : 's'} down</p>
+      <h1>${title}</h1><p class="sub">${sub}</p></div></section>`;
+  }
+  const last = Math.max(0, ...mons.map(m => m.last_checked || 0));
+  const recovered = incs.some(i => i.ended_at && now() - i.ended_at < 3600);
+  const n = mons.length;
+  return `<section class="hero ok">${mascot(recovered ? 'mascot-recovered' : 'mascot-up', 'mascot')}<div>
+    <p class="eyebrow"><span class="dot up"></span>Operational</p>
+    <h1>All ${n} service${n === 1 ? ' is' : 's are'} up</h1>
+    <p class="sub">${recovered ? 'Back to normal after a recent incident.' : 'Everything\'s answering.'}${last ? ' Last check ' + dur(now() - last) + ' ago.' : ''}</p></div></section>`;
+}
+
+function incidents(incs) {
+  if (!incs.length) return `<div class="card empty">${mascot('mascot-up', 'm')}<div><strong>No incidents. Nice and quiet.</strong><span>We'll log anything that goes down here.</span></div></div>`;
+  const rows = incs.map(i => {
+    const open = !i.ended_at;
+    return `<div class="row ${open ? 'open' : ''}">
+      <span class="c-svc"><span class="dot ${open ? 'down' : 'up'}"></span>${esc(i.monitor_name)}${open ? '<span class="tag">Open</span>' : ''}</span>
+      <span class="c-start"><em>Started</em>${clock(i.started_at)}<br><small>${new Date(i.started_at * 1000).toLocaleDateString()}</small></span>
+      <span class="c-dur"><em>Duration</em>${dur((i.ended_at || now()) - i.started_at)}</span>
+      <span class="c-why"><em>Reason</em><code>${esc(i.reason || '—')}</code></span></div>`;
+  }).join('');
+  return `<div class="card tbl"><div class="thead"><span>Service</span><span>Started</span><span>Duration</span><span>Reason</span></div>${rows}</div>`;
 }
 
 async function refresh() {
   try {
     const [mons, incs, chans] = await Promise.all([api('/summary'), api('/incidents?limit=30'), api('/channels')]);
-    const down = mons.filter(m => m.status === 'down').length;
-    const b = $('#banner');
-    b.className = 'banner ' + (mons.length === 0 ? '' : down ? 'bad' : 'ok');
-    b.textContent = mons.length === 0 ? 'No monitors configured'
-      : down ? `${down} of ${mons.length} services down` : `All ${mons.length} services operational`;
+    $('#hero').outerHTML = hero(mons, incs).replace('<section', '<section id="hero"');
     $('#monitors').innerHTML = mons.map(monitorCard).join('');
-    $('#incidents').innerHTML = incs.length ? incs.map(i => `<tr><td>${esc(i.monitor_name)}</td><td>${when(i.started_at)}</td>
-      <td>${i.ended_at ? dur(i.ended_at - i.started_at) : '<b style="color:var(--down)">ongoing</b>'}</td><td class="dim">${esc(i.reason)}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="dim">No incidents recorded</td></tr>';
-    $('#footer').textContent = 'Configured via monitors.json / channels.json · alerts: ' +
-      (chans.length ? chans.map(c => `${c.name} (${c.kind}${c.enabled ? '' : ', off'})`).join(', ') : 'none configured');
-  } catch (e) { $('#banner').className = 'banner bad'; $('#banner').textContent = 'Cannot reach backend: ' + e.message; }
+    $('#svc-count').innerHTML = `${mons.length} service${mons.length === 1 ? '' : 's'} · last <span class="win"></span>`;
+    const open = incs.filter(i => !i.ended_at).length;
+    $('#inc-count').className = open ? 'open-count' : '';
+    $('#inc-count').textContent = open ? open + ' open' : '';
+    $('#incidents').innerHTML = incidents(incs);
+    const last = Math.max(0, ...mons.map(m => m.last_checked || 0));
+    $('#updated').textContent = last ? 'Status · updated ' + clock(last) : 'Status';
+    $('#footer').innerHTML = 'Configured via <code>monitors.json</code> / <code>channels.json</code> · <span class="nw">alerts: ' +
+      (chans.length ? esc(chans.map(c => `${c.name} (${c.kind}${c.enabled ? '' : ', off'})`).join(', ')) : 'none configured') + '</span>';
+  } catch (e) {
+    $('#hero').outerHTML = `<section class="hero bad" id="hero">${mascot('mascot-down', 'mascot')}<div><p class="eyebrow"><span class="dot down"></span>Offline</p><h1>Can't reach the backend</h1><p class="sub">${esc(e.message)}</p></div></section>`;
+  }
 }
 refresh(); setInterval(refresh, 10000);
 </script>

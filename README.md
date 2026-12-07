@@ -20,3 +20,4 @@ On startup an invalid config makes the process exit with every problem listed. M
 `UPTIMER_CONFIG_DIR`, `UPTIMER_BIND` (`0.0.0.0:8080`), `UPTIMER_DB` (`sqlite://data/uptimer.db`), `UPTIMER_RETENTION_DAYS` (90), and optional `UPTIMER_SMTP_URL` / `UPTIMER_SMTP_FROM` as a fallback when `channels.json` has no `smtp` block.
 
 ICMP checks need `CAP_NET_RAW` (Docker grants it by default).
+- Dashboard assets (mascots, wordmark, fonts) live in `web/assets/`, copied from `brand/`; the page follows the OS light/dark setting.
