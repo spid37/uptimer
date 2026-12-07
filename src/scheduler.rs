@@ -18,7 +18,7 @@ pub fn spawn(state: &Arc<AppState>, m: Monitor) {
     state.tasks.lock().unwrap().insert(id, handle);
 }
 
-pub fn stop(state: &AppState, id: i64) {
+fn stop(state: &AppState, id: i64) {
     if let Some(h) = state.tasks.lock().unwrap().remove(&id) {
         h.abort();
     }
@@ -95,8 +95,11 @@ async fn run_monitor(state: Arc<AppState>, m: Monitor) {
 mod tests {
     use super::*;
     use crate::checkers::CheckResult;
+    use crate::config::{ChannelSpec, Config, MonitorSpec};
     use axum::{Router, extract::State, routing::post};
     use std::sync::Mutex;
+
+    type Hits = Arc<Mutex<Vec<String>>>;
 
     async fn test_state(name: &str) -> Arc<AppState> {
         let path = std::env::temp_dir().join(format!("uptimer-test-{name}-{}.db", std::process::id()));
@@ -105,7 +108,6 @@ mod tests {
         Arc::new(AppState {
             pool,
             http: reqwest::Client::new(),
-            token: None,
             smtp: None,
             retention_days: 90,
             tasks: Mutex::new(Default::default()),
@@ -113,10 +115,10 @@ mod tests {
     }
 
     /// Local webhook that records every body it receives.
-    async fn mock_webhook() -> (String, Arc<Mutex<Vec<String>>>) {
-        let hits = Arc::new(Mutex::new(Vec::new()));
+    async fn mock_webhook() -> (String, Hits) {
+        let hits: Hits = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
-            .route("/hook", post(|State(h): State<Arc<Mutex<Vec<String>>>>, body: String| async move {
+            .route("/hook", post(|State(h): State<Hits>, body: String| async move {
                 h.lock().unwrap().push(body);
             }))
             .with_state(hits.clone());
@@ -126,25 +128,31 @@ mod tests {
         (url, hits)
     }
 
-    async fn setup(name: &str, retries: i64) -> (Arc<AppState>, Monitor, Arc<Mutex<Vec<String>>>) {
+    /// One monitor plus two webhook channels ("a" and "b"), loaded the same way the app does: via sync_config.
+    async fn setup(name: &str, retries: i64, channels: Option<Vec<&str>>) -> (Arc<AppState>, Monitor, Hits, Hits) {
         let st = test_state(name).await;
-        let (url, hits) = mock_webhook().await;
-        db::insert_channel(&st.pool, &db::ChannelInput {
-            name: "t".into(), kind: "discord".into(), target: url, enabled: Some(true),
-        }).await.unwrap();
-        let id = db::insert_monitor(&st.pool, &db::MonitorInput {
-            name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(),
-            interval_s: Some(5), timeout_s: Some(1), retries: Some(retries), config: None, enabled: Some(true),
-        }).await.unwrap();
-        let m = db::get_monitor(&st.pool, id).await.unwrap().unwrap();
-        (st, m, hits)
+        let (url_a, hits_a) = mock_webhook().await;
+        let (url_b, hits_b) = mock_webhook().await;
+        let chan = |n: &str, url: String| ChannelSpec { name: n.into(), kind: "discord".into(), target: url, enabled: true };
+        let cfg = Config {
+            monitors: vec![MonitorSpec {
+                name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(), interval_s: 5, timeout_s: 1,
+                retries, enabled: true, channels: channels.map(|c| c.into_iter().map(String::from).collect()),
+                config: serde_json::json!({}),
+            }],
+            channels: vec![chan("a", url_a), chan("b", url_b)],
+            smtp: None,
+        };
+        db::sync_config(&st.pool, &cfg).await.unwrap();
+        let m = db::list_monitors(&st.pool).await.unwrap().remove(0);
+        (st, m, hits_a, hits_b)
     }
 
     fn ok() -> CheckResult { CheckResult { ok: true, latency_ms: Some(5), error: None } }
 
     #[tokio::test]
     async fn down_then_up_makes_one_incident_and_one_alert_each() {
-        let (st, m, hits) = setup("flow", 2).await;
+        let (st, m, hits, _) = setup("flow", 2, None).await;
         let mut t = Tracker { open: None, failures: 0 };
 
         step(&st, &m, &mut t, ok()).await;
@@ -172,8 +180,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn omitted_channels_alerts_every_channel() {
+        let (st, m, a, b) = setup("all", 1, None).await;
+        let mut t = Tracker { open: None, failures: 0 };
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        assert_eq!((a.lock().unwrap().len(), b.lock().unwrap().len()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn monitor_channels_list_limits_alerts() {
+        let (st, m, a, b) = setup("route", 1, Some(vec!["a"])).await;
+        let mut t = Tracker { open: None, failures: 0 };
+        step(&st, &m, &mut t, CheckResult::down("x")).await;
+        step(&st, &m, &mut t, ok()).await;
+        assert_eq!(a.lock().unwrap().len(), 2, "DOWN and UP go to the listed channel");
+        assert!(b.lock().unwrap().is_empty(), "unlisted channel must stay silent");
+    }
+
+    #[tokio::test]
     async fn blip_below_threshold_never_alerts() {
-        let (st, m, hits) = setup("blip", 3).await;
+        let (st, m, hits, _) = setup("blip", 3, None).await;
         let mut t = Tracker { open: None, failures: 0 };
         step(&st, &m, &mut t, CheckResult::down("x")).await;
         step(&st, &m, &mut t, CheckResult::down("x")).await;
@@ -191,7 +217,7 @@ mod tests {
         let st = test_state("tcp").await;
         let mut m = Monitor {
             id: 1, name: "x".into(), kind: "tcp".into(), target: addr, interval_s: 5, timeout_s: 1,
-            retries: 1, config: serde_json::json!({}), enabled: true,
+            retries: 1, config: serde_json::json!({}), enabled: true, channels: None,
         };
         assert!(checkers::run(&st.http, &m).await.ok);
         drop(l);

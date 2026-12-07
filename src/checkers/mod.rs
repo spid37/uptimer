@@ -3,6 +3,8 @@ mod http;
 mod icmp;
 mod tcp;
 
+pub use http::parse_status_spec;
+
 use crate::db::Monitor;
 use std::time::{Duration, Instant};
 

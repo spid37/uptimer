@@ -1,17 +1,12 @@
+# For local use. On Dokploy the app is built from the Dockerfile and /config is a file mount.
 services:
   uptimer:
     build: .
     restart: unless-stopped
-    expose: ["8080"]              # routed by Traefik (Dokploy domain) or put a ports: mapping here for local use
+    ports: ["8080:8080"]
     cap_add: [NET_RAW]            # required for ICMP ping
-    sysctls:
-      net.ipv4.ping_group_range: "0 2147483647"
-    environment:
-      UPTIMER_TOKEN: ${UPTIMER_TOKEN:?set an admin token}
-      UPTIMER_SMTP_URL: ${UPTIMER_SMTP_URL:-}     # e.g. smtps://user:pass@smtp.example.com:465
-      UPTIMER_SMTP_FROM: ${UPTIMER_SMTP_FROM:-}   # e.g. Uptimer <alerts@example.com>
-      # Optional: mount a monitors.toml and set UPTIMER_SEED to import monitors on boot.
     volumes:
       - uptimer-data:/data
+      - ./config:/config:ro       # monitors.json (+ channels.json); see config/*.example.json
 volumes:
   uptimer-data:
