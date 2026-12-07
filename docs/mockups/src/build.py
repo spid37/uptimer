@@ -11,8 +11,9 @@ import pathlib
 import random
 
 ROOT = pathlib.Path(__file__).resolve().parent
-# brand/png relative to this file (docs/mockups/src)
+# brand assets relative to this file (docs/mockups/src)
 IMG = "../../../brand/png"
+SVG = "../../../brand/svg"
 random.seed(4)
 
 
@@ -28,8 +29,10 @@ def bars(kind):
     return "".join(out)
 
 
-def wordmark(cls=""):
-    return f'<span class="wm {cls}">upt<span class="ii">ı<b></b></span>mer</span>'
+def wordmark(theme, cls=""):
+    name = "wordmark-white.svg" if theme == "dark" else "wordmark.svg"
+    klass = "wm sm" if cls == "sm" else "wm"
+    return f'<img class="{klass}" src="{SVG}/{name}" alt="uptimer">'
 
 
 def service(name, url, state, stats):
@@ -88,13 +91,13 @@ def page(state, theme):
     return f'''<!doctype html><html class="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="style.css"><title>uptimer status</title></head><body>
 <div class="wrap">
-<header class="top"><a class="brand"><img src="{hero_src}" alt="">{wordmark()}</a><span class="updated">Status · updated 11:00 pm</span></header>
+<header class="top"><a class="brand"><img class="mark" src="{hero_src}" alt="">{wordmark(theme)}</a><span class="updated">Status · updated 11:00 pm</span></header>
 {hero}
 <div class="sec"><h2>Services</h2><span>{count} · last <span class="win"></span></span></div>
 {svcs}
 <div class="sec"><h2>Incidents</h2>{"" if up else '<span class="open-count">1 open</span>'}</div>
 {inc}
-<footer>Configured via <code>monitors.json</code> / <code>channels.json</code> · <span class="nw">alerts: none configured</span><br><span class="pow">Powered by {wordmark("sm")}</span></footer>
+<footer>Configured via <code>monitors.json</code> / <code>channels.json</code> · <span class="nw">alerts: none configured</span><br><span class="pow">Powered by {wordmark(theme, "sm")}</span></footer>
 </div></body></html>'''
 
 

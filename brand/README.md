@@ -1,8 +1,10 @@
 # Uptimer brand
 
-The mascot is a chunky rounded arrow with a navy outline. **Up** and **recovered** are mint and point up. **Down** is coral, points down, and has coral arms. The wordmark is lowercase **uptimer** in Nunito ExtraBold, with a mint dot on the i.
+The mascot is a chunky rounded arrow with a navy outline. **Up** and **recovered** are mint and point up. **Down** is coral, points down, and has coral arms. The wordmark is the lowercase **uptimer** traced from `source/logo-primary.jpg`: lighter monoline rounded strokes, with a mint dot on the i. It is not set in a font file.
 
-SVGs are self-contained: mascot shapes are traced from the generated art and snapped to the palette below, and the wordmark is outlined paths (nothing to install, nothing loaded from the network). PNGs are rasterised from those SVGs.
+SVGs are self-contained outlines (nothing to install, nothing loaded from the network). PNGs are rasterised from those SVGs.
+
+The closest real faces, compared by setting “uptimer” and looking at **t**, **m**, **e**, **r**, and the stroke, are **Quicksand Bold** and **Varela Round**. Quicksand Bold matches the monoline construction best: even stroke, a t with a curved tail, twin arches on the m, and a simple r. Its e is a little more closed than the trace, and the stroke is a touch lighter. Varela Round is the same kind of single-weight rounded sans, also monoline, with a shorter t and a slightly lighter stroke. Neither is a substitute for the traced mark. Nunito Bold can overlap the silhouette because the weight is similar, but the stroke swells at the joins, so it is not this wordmark.
 
 ## Palette
 
@@ -25,10 +27,17 @@ Paths are under `svg/` and `png/`. The same name exists in both. PNGs of the mas
 
 Corners are transparent so the rounded square reads on any backdrop. The face is centered for a square or a platform mask.
 
+### Wordmark
+
+- `wordmark` — navy letters, mint dot, transparent. Light backgrounds and the light header.
+- `wordmark-white` — white letters, same mint dot, transparent. Dark backgrounds.
+
+Both ship as SVG and as PNG at 1× and 2×.
+
 ### Header and lockups
 
 - `logo-horizontal-light` — mascot, coral pulse, navy wordmark. Transparent. Use in a light header or on white.
-- `logo-horizontal-dark` — the same lockup with a white wordmark on a navy field. Use when the mark needs to stand on its own on a dark slide or social image.
+- `logo-horizontal-dark` — the same lockup with the white wordmark on a navy field. Use when the mark needs to stand on its own on a dark slide or social image.
 - `logo-primary` — mascot stacked over the wordmark. Transparent. Use for a centered lockup, an about page, or a splash.
 
 ### Status states
@@ -53,6 +62,14 @@ Use the `-sticker` cut of a mascot (`mascot-up-sticker`, `mascot-down-sticker`, 
 White edge, for dark UI.
 
 <img alt="Up sticker" src="png/mascot-up-sticker.png" width="180"> <img alt="Down sticker" src="png/mascot-down-sticker.png" width="160"> <img alt="Recovered sticker" src="png/mascot-recovered-sticker.png" width="180"> <img alt="Hero sticker" src="png/mascot-hero-sticker.png" width="240">
+
+### Wordmark
+
+<img alt="Wordmark" src="png/wordmark.png" width="420">
+
+<img alt="Wordmark, white" src="png/wordmark-white.png" width="420">
+
+The white wordmark is transparent, so it disappears on a white page. It is the wordmark inside `logo-horizontal-dark`.
 
 ### Lockups
 
