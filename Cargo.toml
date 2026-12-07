@@ -14,12 +14,11 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json", "migrate", "macros"] }
 surge-ping = "0.9.1"
 tokio = { version = "1.54.1", features = ["full"] }
-toml = "1.2.3"
 tonic = { version = "0.14.9", default-features = false, features = ["transport", "tls-native-roots", "tls-ring", "codegen"] }
 tonic-health = "0.14.9"
-tower-http = { version = "0.7.1", features = ["cors"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+url = "2.5.9"

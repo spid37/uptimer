@@ -1,4 +1,6 @@
 target/
 data/
-monitors.toml
 .env
+# channels.json holds webhook URLs and SMTP credentials: never commit it.
+config/channels.json
+config/*.local.json

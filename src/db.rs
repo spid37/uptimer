@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use crate::config::Config;
+use serde::Serialize;
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
@@ -15,7 +16,7 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
     let pool = SqlitePoolOptions::new().max_connections(5).connect_with(opts).await?;
-    sqlx::raw_sql(include_str!("../migrations/0001_init.sql")).execute(&pool).await?;
+    sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
 
@@ -31,37 +32,9 @@ pub struct Monitor {
     #[sqlx(json)]
     pub config: serde_json::Value,
     pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct MonitorInput {
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub interval_s: Option<i64>,
-    pub timeout_s: Option<i64>,
-    pub retries: Option<i64>,
-    pub config: Option<serde_json::Value>,
-    pub enabled: Option<bool>,
-}
-
-impl MonitorInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if !["http", "tcp", "icmp", "grpc"].contains(&self.kind.as_str()) {
-            return Err("kind must be one of: http, tcp, icmp, grpc".into());
-        }
-        if self.name.trim().is_empty() || self.target.trim().is_empty() {
-            return Err("name and target are required".into());
-        }
-        let t = self.target.trim();
-        if self.kind == "http" && !(t.starts_with("http://") || t.starts_with("https://")) {
-            return Err(format!("HTTP targets must start with http:// or https:// (e.g. https://{t})"));
-        }
-        if self.interval_s.is_some_and(|i| i < 5) {
-            return Err("interval_s must be >= 5".into());
-        }
-        Ok(())
-    }
+    /// Channel names this monitor alerts; `None` means all enabled channels.
+    #[sqlx(json(nullable))]
+    pub channels: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -83,21 +56,14 @@ pub struct IncidentView {
     pub reason: Option<String>,
 }
 
+/// A notification channel. The target holds secrets (webhook URL, address), so it can never be serialized.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Channel {
-    pub id: i64,
     pub name: String,
     pub kind: String,
+    #[serde(skip_serializing)]
     pub target: String,
     pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ChannelInput {
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -108,69 +74,101 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
+const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels";
+
+#[derive(Debug, Default, PartialEq)]
+pub struct SyncReport {
+    pub added: usize,
+    pub updated: usize,
+    pub archived: usize,
+}
+
+/// Make the database match the config files. Monitors are matched by name; ones no longer in the
+/// files are archived (history kept, open incidents closed); channels are replaced wholesale.
+pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncReport> {
+    let mut tx = pool.begin().await?;
+    let mut report = SyncReport::default();
+    let existing: Vec<(i64, String, bool)> =
+        sqlx::query_as("SELECT id,name,archived FROM monitors").fetch_all(&mut *tx).await?;
+    let ts = now();
+
+    for m in &cfg.monitors {
+        let channels = m.channels.as_ref().map(|c| sqlx::types::Json(c.clone()));
+        let config = sqlx::types::Json(m.config.clone());
+        if let Some((id, _, _)) = existing.iter().find(|(_, name, _)| *name == m.name) {
+            sqlx::query(
+                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,archived=0 WHERE id=?",
+            )
+            .bind(&m.kind)
+            .bind(&m.target)
+            .bind(m.interval_s)
+            .bind(m.timeout_s)
+            .bind(m.retries)
+            .bind(config)
+            .bind(m.enabled)
+            .bind(channels)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            report.updated += 1;
+        } else {
+            sqlx::query(
+                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            )
+            .bind(&m.name)
+            .bind(&m.kind)
+            .bind(&m.target)
+            .bind(m.interval_s)
+            .bind(m.timeout_s)
+            .bind(m.retries)
+            .bind(config)
+            .bind(m.enabled)
+            .bind(channels)
+            .bind(ts)
+            .execute(&mut *tx)
+            .await?;
+            report.added += 1;
+        }
+    }
+
+    for (id, name, archived) in &existing {
+        if !archived && !cfg.monitors.iter().any(|m| &m.name == name) {
+            sqlx::query("UPDATE monitors SET archived=1 WHERE id=?").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE incidents SET ended_at=? WHERE monitor_id=? AND ended_at IS NULL")
+                .bind(ts)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            report.archived += 1;
+        }
+    }
+
+    sqlx::query("DELETE FROM channels").execute(&mut *tx).await?;
+    for c in &cfg.channels {
+        sqlx::query("INSERT INTO channels(name,kind,target,enabled) VALUES(?,?,?,?)")
+            .bind(&c.name)
+            .bind(&c.kind)
+            .bind(&c.target)
+            .bind(c.enabled)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(report)
+}
+
+/// Active (non-archived) monitors.
 pub async fn list_monitors(pool: &SqlitePool) -> sqlx::Result<Vec<Monitor>> {
-    sqlx::query_as("SELECT id,name,kind,target,interval_s,timeout_s,retries,config,enabled FROM monitors ORDER BY name")
+    sqlx::query_as(&format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name"))
         .fetch_all(pool)
         .await
 }
 
 pub async fn get_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Monitor>> {
-    sqlx::query_as("SELECT id,name,kind,target,interval_s,timeout_s,retries,config,enabled FROM monitors WHERE id=?")
+    sqlx::query_as(&format!("SELECT {MONITOR_COLS} FROM monitors WHERE id=? AND archived=0"))
         .bind(id)
         .fetch_optional(pool)
         .await
-}
-
-fn clamp(i: &MonitorInput) -> (i64, i64, i64) {
-    let interval = i.interval_s.unwrap_or(60).max(5);
-    let timeout = i.timeout_s.unwrap_or(10).clamp(1, interval);
-    let retries = i.retries.unwrap_or(2).max(1);
-    (interval, timeout, retries)
-}
-
-pub async fn insert_monitor(pool: &SqlitePool, i: &MonitorInput) -> sqlx::Result<i64> {
-    let (interval, timeout, retries) = clamp(i);
-    let cfg = i.config.clone().unwrap_or_else(|| serde_json::json!({}));
-    let r = sqlx::query(
-        "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-    )
-    .bind(i.name.trim())
-    .bind(&i.kind)
-    .bind(i.target.trim())
-    .bind(interval)
-    .bind(timeout)
-    .bind(retries)
-    .bind(sqlx::types::Json(cfg))
-    .bind(i.enabled.unwrap_or(true))
-    .bind(now())
-    .execute(pool)
-    .await?;
-    Ok(r.last_insert_rowid())
-}
-
-pub async fn update_monitor(pool: &SqlitePool, id: i64, i: &MonitorInput) -> sqlx::Result<bool> {
-    let (interval, timeout, retries) = clamp(i);
-    let cfg = i.config.clone().unwrap_or_else(|| serde_json::json!({}));
-    let r = sqlx::query(
-        "UPDATE monitors SET name=?,kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=? WHERE id=?",
-    )
-    .bind(i.name.trim())
-    .bind(&i.kind)
-    .bind(i.target.trim())
-    .bind(interval)
-    .bind(timeout)
-    .bind(retries)
-    .bind(sqlx::types::Json(cfg))
-    .bind(i.enabled.unwrap_or(true))
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(r.rows_affected() > 0)
-}
-
-pub async fn delete_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
-    let r = sqlx::query("DELETE FROM monitors WHERE id=?").bind(id).execute(pool).await?;
-    Ok(r.rows_affected() > 0)
 }
 
 pub async fn insert_check(
@@ -256,30 +254,7 @@ pub async fn list_incidents(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<I
 }
 
 pub async fn list_channels(pool: &SqlitePool) -> sqlx::Result<Vec<Channel>> {
-    sqlx::query_as("SELECT id,name,kind,target,enabled FROM channels ORDER BY id").fetch_all(pool).await
-}
-
-pub async fn get_channel(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Channel>> {
-    sqlx::query_as("SELECT id,name,kind,target,enabled FROM channels WHERE id=?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-}
-
-pub async fn insert_channel(pool: &SqlitePool, c: &ChannelInput) -> sqlx::Result<i64> {
-    let r = sqlx::query("INSERT INTO channels(name,kind,target,enabled) VALUES(?,?,?,?)")
-        .bind(&c.name)
-        .bind(&c.kind)
-        .bind(&c.target)
-        .bind(c.enabled.unwrap_or(true))
-        .execute(pool)
-        .await?;
-    Ok(r.last_insert_rowid())
-}
-
-pub async fn delete_channel(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
-    let r = sqlx::query("DELETE FROM channels WHERE id=?").bind(id).execute(pool).await?;
-    Ok(r.rows_affected() > 0)
+    sqlx::query_as("SELECT name,kind,target,enabled FROM channels ORDER BY id").fetch_all(pool).await
 }
 
 pub async fn prune_checks(pool: &SqlitePool, older_than: i64) -> sqlx::Result<u64> {
@@ -288,21 +263,119 @@ pub async fn prune_checks(pool: &SqlitePool, older_than: i64) -> sqlx::Result<u6
 
 #[cfg(test)]
 mod tests {
-    use super::MonitorInput;
+    use super::*;
+    use crate::config::{ChannelSpec, MonitorSpec};
 
-    fn input(kind: &str, target: &str) -> MonitorInput {
-        MonitorInput {
-            name: "x".into(), kind: kind.into(), target: target.into(),
-            interval_s: None, timeout_s: None, retries: None, config: None, enabled: None,
+    pub fn spec(name: &str, target: &str) -> MonitorSpec {
+        MonitorSpec {
+            name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
+            retries: 2, enabled: true, channels: None, config: serde_json::json!({}),
         }
     }
 
+    async fn pool(name: &str) -> SqlitePool {
+        let path = std::env::temp_dir().join(format!("uptimer-db-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        connect(&format!("sqlite://{}", path.display())).await.unwrap()
+    }
+
+    fn cfg(monitors: Vec<MonitorSpec>, channels: Vec<ChannelSpec>) -> Config {
+        Config { monitors, channels, smtp: None }
+    }
+
+    fn chan(name: &str) -> ChannelSpec {
+        ChannelSpec { name: name.into(), kind: "discord".into(), target: format!("https://h/{name}"), enabled: true }
+    }
+
+    #[tokio::test]
+    async fn sync_adds_updates_archives_and_restores() {
+        let p = pool("sync").await;
+
+        let r = sync_config(&p, &cfg(vec![spec("a", "h:1"), spec("b", "h:2")], vec![chan("c1")])).await.unwrap();
+        assert_eq!(r, SyncReport { added: 2, updated: 0, archived: 0 });
+        let a_id = list_monitors(&p).await.unwrap().iter().find(|m| m.name == "a").unwrap().id;
+        insert_check(&p, a_id, true, Some(5), None).await.unwrap();
+        let b_id = list_monitors(&p).await.unwrap().iter().find(|m| m.name == "b").unwrap().id;
+        start_incident(&p, b_id, "down").await.unwrap();
+
+        // a is changed in place (same id, history kept); b is removed.
+        let mut a2 = spec("a", "h:9");
+        a2.channels = Some(vec!["c1".into()]);
+        let r = sync_config(&p, &cfg(vec![a2], vec![chan("c2")])).await.unwrap();
+        assert_eq!(r, SyncReport { added: 0, updated: 1, archived: 1 });
+        let active = list_monitors(&p).await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!((active[0].id, active[0].target.as_str()), (a_id, "h:9"));
+        assert_eq!(active[0].channels, Some(vec!["c1".to_string()]));
+        assert_eq!(recent_checks(&p, a_id, 10).await.unwrap().len(), 1);
+        // Archived monitor: hidden, but its incident is closed and still listed in history.
+        assert!(get_monitor(&p, b_id).await.unwrap().is_none());
+        assert!(open_incident(&p, b_id).await.unwrap().is_none());
+        assert_eq!(list_incidents(&p, 10).await.unwrap().len(), 1);
+        // Channels replaced.
+        let names: Vec<_> = list_channels(&p).await.unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, vec!["c2"]);
+
+        // b comes back: restored with its old id and history.
+        let r = sync_config(&p, &cfg(vec![spec("a", "h:9"), spec("b", "h:2")], vec![])).await.unwrap();
+        assert_eq!(r, SyncReport { added: 0, updated: 2, archived: 0 });
+        assert_eq!(list_monitors(&p).await.unwrap().iter().find(|m| m.name == "b").unwrap().id, b_id);
+        assert!(list_channels(&p).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resync_is_idempotent_and_migration_reruns_cleanly() {
+        let p = pool("idem").await;
+        let c = cfg(vec![spec("a", "h:1")], vec![chan("c1")]);
+        sync_config(&p, &c).await.unwrap();
+        let r = sync_config(&p, &c).await.unwrap();
+        assert_eq!(r, SyncReport { added: 0, updated: 1, archived: 0 });
+        assert_eq!(list_monitors(&p).await.unwrap().len(), 1);
+    }
+
+    /// The live database predates migrations: old schema, existing rows, no _sqlx_migrations table.
+    #[tokio::test]
+    async fn upgrades_a_pre_migration_database_keeping_history() {
+        let path = std::env::temp_dir().join(format!("uptimer-db-legacy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let url = format!("sqlite://{}", path.display());
+        {
+            let opts = SqliteConnectOptions::from_str(&url).unwrap().create_if_missing(true);
+            let legacy = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
+            sqlx::raw_sql(include_str!("../migrations/0001_init.sql")).execute(&legacy).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO monitors(name,kind,target,created_at) VALUES('s3r','http','s3r.dev',1);
+                 INSERT INTO checks(monitor_id,ts,ok,error) VALUES(1,100,0,'builder error');
+                 INSERT INTO incidents(monitor_id,started_at,reason) VALUES(1,100,'builder error');
+                 INSERT INTO channels(name,kind,target) VALUES('old','discord','https://old/hook');",
+            )
+            .execute(&legacy)
+            .await
+            .unwrap();
+            legacy.close().await;
+        }
+
+        let p = connect(&url).await.unwrap();
+        let mut fixed = spec("s3r", "x:1");
+        fixed.kind = "http".into();
+        fixed.target = "https://s3r.dev".into();
+        let r = sync_config(&p, &cfg(vec![fixed], vec![])).await.unwrap();
+        assert_eq!(r, SyncReport { added: 0, updated: 1, archived: 0 });
+
+        let m = list_monitors(&p).await.unwrap().remove(0);
+        assert_eq!((m.id, m.target.as_str()), (1, "https://s3r.dev"));
+        assert_eq!(recent_checks(&p, 1, 10).await.unwrap().len(), 1, "history kept");
+        assert_eq!(list_incidents(&p, 10).await.unwrap().len(), 1);
+        assert!(list_channels(&p).await.unwrap().is_empty(), "old UI-created channels replaced by file");
+        // Reconnecting must not re-run migrations or fail.
+        p.close().await;
+        connect(&url).await.unwrap();
+    }
+
     #[test]
-    fn http_target_needs_scheme() {
-        let err = input("http", "s3r.dev").validate().unwrap_err();
-        assert!(err.contains("https://s3r.dev"));
-        assert!(input("http", "https://s3r.dev").validate().is_ok());
-        assert!(input("tcp", "s3r.dev:443").validate().is_ok());
-        assert!(input("icmp", "s3r.dev").validate().is_ok());
+    fn channel_target_is_never_serialized() {
+        let c = Channel { name: "n".into(), kind: "discord".into(), target: "https://secret".into(), enabled: true };
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("secret") && !json.contains("target"), "{json}");
     }
 }

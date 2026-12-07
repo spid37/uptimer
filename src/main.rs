@@ -1,62 +1,81 @@
 mod api;
 mod checkers;
+mod config;
 mod db;
 mod notify;
 mod scheduler;
 mod state;
 
-use serde::Deserialize;
-use state::{AppState, Smtp};
-use std::{collections::HashMap, env, sync::Arc, sync::Mutex, time::Duration};
+use config::SmtpCfg;
+use state::AppState;
+use std::{collections::HashMap, env, path::{Path, PathBuf}, process::exit, sync::Arc, sync::Mutex, time::Duration};
 
-#[derive(Deserialize, Default)]
-struct Seed {
-    #[serde(default)]
-    monitor: Vec<db::MonitorInput>,
+/// Fallback SMTP settings from the environment when channels.json has no "smtp" block.
+fn env_smtp() -> Option<SmtpCfg> {
+    match (env::var("UPTIMER_SMTP_URL"), env::var("UPTIMER_SMTP_FROM")) {
+        (Ok(url), Ok(from)) if !url.is_empty() && !from.is_empty() => Some(SmtpCfg { url, from }),
+        _ => None,
+    }
 }
 
-/// Import monitors from a TOML file; existing names are left untouched so UI edits survive restarts.
-async fn seed(pool: &sqlx::SqlitePool, path: &str) -> anyhow::Result<()> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(()) };
-    let seed: Seed = toml::from_str(&text)?;
-    let existing: Vec<String> = db::list_monitors(pool).await?.into_iter().map(|m| m.name).collect();
-    for m in seed.monitor {
-        if let Err(e) = m.validate() {
-            tracing::warn!("skipping seed monitor '{}': {e}", m.name);
-        } else if !existing.contains(&m.name.trim().to_string()) {
-            db::insert_monitor(pool, &m).await?;
-            tracing::info!("seeded monitor '{}'", m.name);
+fn load_or_exit(dir: &Path) -> config::Config {
+    match config::load(dir, env_smtp()) {
+        Ok(cfg) => cfg,
+        Err(errors) => {
+            eprintln!("Invalid configuration in {} ({} error(s)):", dir.display(), errors.len());
+            for e in &errors {
+                eprintln!("  - {e}");
+            }
+            exit(1);
         }
     }
-    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let dir_arg = args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1));
+    let dir = PathBuf::from(
+        dir_arg.cloned().or_else(|| env::var("UPTIMER_CONFIG_DIR").ok()).unwrap_or_else(|| "config".into()),
+    );
+
+    // `uptimer validate [--dir PATH]`: check the config files and exit (0 = valid, 1 = invalid).
+    if args.first().map(String::as_str) == Some("validate") {
+        let cfg = load_or_exit(&dir);
+        println!("OK: {} monitors, {} channels in {}", cfg.monitors.len(), cfg.channels.len(), dir.display());
+        return Ok(());
+    }
+
     tracing_subscriber::fmt().init();
+
+    // Validate before touching the database: a bad config must stop the deploy, not silently monitor nothing.
+    let cfg = load_or_exit(&dir);
+    if cfg.channels.is_empty() {
+        tracing::warn!("no notification channels configured: outages will be recorded but nobody will be alerted");
+    }
 
     let bind = env::var("UPTIMER_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let db_url = env::var("UPTIMER_DB").unwrap_or_else(|_| "sqlite://data/uptimer.db".into());
-    if let Some(dir) = db_url.strip_prefix("sqlite://").and_then(|p| std::path::Path::new(p).parent()) {
-        std::fs::create_dir_all(dir)?;
+    if let Some(parent) = db_url.strip_prefix("sqlite://").and_then(|p| std::path::Path::new(p).parent()) {
+        std::fs::create_dir_all(parent)?;
     }
-    let token = env::var("UPTIMER_TOKEN").ok().filter(|t| !t.is_empty());
-    if token.is_none() {
-        tracing::warn!("UPTIMER_TOKEN is not set: the API accepts writes from anyone who can reach it");
-    }
-    let smtp = match (env::var("UPTIMER_SMTP_URL"), env::var("UPTIMER_SMTP_FROM")) {
-        (Ok(url), Ok(from)) if !url.is_empty() && !from.is_empty() => Some(Smtp { url, from }),
-        _ => None,
-    };
 
     let pool = db::connect(&db_url).await?;
-    seed(&pool, &env::var("UPTIMER_SEED").unwrap_or_else(|_| "monitors.toml".into())).await?;
+    let report = db::sync_config(&pool, &cfg).await?;
+    tracing::info!(
+        "config loaded from {}: {} monitors ({} added, {} updated, {} archived), {} channels",
+        dir.display(),
+        cfg.monitors.len(),
+        report.added,
+        report.updated,
+        report.archived,
+        cfg.channels.len()
+    );
 
     let state = Arc::new(AppState {
         pool,
         http: reqwest::Client::builder().user_agent("uptimer/0.1").build()?,
-        token,
-        smtp,
+        smtp: cfg.smtp.clone(),
         retention_days: env::var("UPTIMER_RETENTION_DAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(90),
         tasks: Mutex::new(HashMap::new()),
     });
@@ -79,8 +98,10 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
-    axum::serve(listener, api::router(state)).with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    }).await?;
+    axum::serve(listener, api::router(state))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
     Ok(())
 }

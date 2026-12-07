@@ -1,0 +1,17 @@
+{
+  "monitors": [
+    {
+      "name": "Website",
+      "kind": "http",
+      "target": "https://example.com",
+      "interval_s": 60,
+      "timeout_s": 10,
+      "retries": 2,
+      "channels": ["discord-main"],
+      "config": { "method": "GET", "expected_status": "200-399", "keyword": "Example Domain" }
+    },
+    { "name": "Postgres", "kind": "tcp", "target": "db.internal:5432" },
+    { "name": "NAS", "kind": "icmp", "target": "192.168.1.10", "channels": ["discord-main", "email-me"] },
+    { "name": "API (gRPC)", "kind": "grpc", "target": "api.internal:50051", "config": { "service": "", "tls": false } }
+  ]
+}

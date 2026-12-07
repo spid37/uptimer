@@ -1,16 +1,16 @@
+//! Read-only HTTP API and dashboard. All configuration lives in the JSON files; nothing here writes.
+
 use crate::{
-    db::{self, Channel, ChannelInput, CheckRow, Incident, Monitor, MonitorInput},
-    notify, scheduler,
+    db::{self, Channel, CheckRow, Incident, Monitor},
     state::AppState,
 };
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, Request, State},
-    http::{HeaderValue, Method, StatusCode, Uri, header},
-    middleware::{self, Next},
+    extract::{Path, Query, State},
+    http::{HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -28,19 +28,9 @@ impl IntoResponse for ApiError {
 }
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        match &e {
-            sqlx::Error::Database(d) if d.is_unique_violation() => {
-                ApiError(StatusCode::CONFLICT, "a monitor with that name already exists".into())
-            }
-            _ => {
-                tracing::error!("database error: {e}");
-                ApiError(StatusCode::INTERNAL_SERVER_ERROR, "database error".into())
-            }
-        }
+        tracing::error!("database error: {e}");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "database error".into())
     }
-}
-fn bad(msg: impl Into<String>) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "not found".into())
@@ -49,14 +39,12 @@ fn not_found() -> ApiError {
 pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/summary", get(summary))
-        .route("/monitors", get(list_monitors).post(create_monitor))
-        .route("/monitors/{id}", get(get_monitor).put(update_monitor).delete(delete_monitor))
+        .route("/monitors", get(list_monitors))
+        .route("/monitors/{id}", get(get_monitor))
         .route("/monitors/{id}/checks", get(checks))
         .route("/incidents", get(incidents))
-        .route("/channels", get(list_channels).post(create_channel))
-        .route("/channels/{id}", axum::routing::delete(delete_channel))
-        .route("/channels/{id}/test", post(test_channel))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
+        .route("/channels", get(list_channels))
+        .fallback(|| async { not_found() });
 
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -64,28 +52,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .fallback(static_file)
         .with_state(state)
 }
-
-/// Reads are open, except channels (they hold webhook URLs and email addresses).
-/// Writes and channel reads need `Authorization: Bearer <UPTIMER_TOKEN>` when a token is configured.
-async fn require_token(State(st): S, req: Request, next: Next) -> Response {
-    let is_read = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    let sensitive = req.uri().path().trim_start_matches("/api").starts_with("/channels");
-    if !is_read || sensitive {
-        if let Some(expected) = &st.token {
-            let given = req
-                .headers()
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "));
-            if given != Some(expected.as_str()) {
-                return ApiError(StatusCode::UNAUTHORIZED, "invalid or missing token".into()).into_response();
-            }
-        }
-    }
-    next.run(req).await
-}
-
-// ---------- monitors ----------
 
 #[derive(Serialize)]
 struct MonitorStatus {
@@ -142,33 +108,6 @@ async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<Monito
     db::get_monitor(&st.pool, id).await?.map(Json).ok_or_else(not_found)
 }
 
-async fn create_monitor(State(st): S, Json(input): Json<MonitorInput>) -> ApiResult<(StatusCode, Json<Monitor>)> {
-    input.validate().map_err(bad)?;
-    let id = db::insert_monitor(&st.pool, &input).await?;
-    let m = db::get_monitor(&st.pool, id).await?.ok_or_else(not_found)?;
-    scheduler::spawn(&st, m.clone());
-    Ok((StatusCode::CREATED, Json(m)))
-}
-
-async fn update_monitor(
-    State(st): S,
-    Path(id): Path<i64>,
-    Json(input): Json<MonitorInput>,
-) -> ApiResult<Json<Monitor>> {
-    input.validate().map_err(bad)?;
-    if !db::update_monitor(&st.pool, id, &input).await? {
-        return Err(not_found());
-    }
-    let m = db::get_monitor(&st.pool, id).await?.ok_or_else(not_found)?;
-    scheduler::spawn(&st, m.clone());
-    Ok(Json(m))
-}
-
-async fn delete_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    scheduler::stop(&st, id);
-    if db::delete_monitor(&st.pool, id).await? { Ok(StatusCode::NO_CONTENT) } else { Err(not_found()) }
-}
-
 #[derive(Deserialize)]
 struct RangeQuery {
     /// Window in seconds (default 24h, max 30d).
@@ -189,34 +128,9 @@ async fn incidents(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<
     Ok(Json(db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?))
 }
 
-// ---------- channels ----------
-
+/// Names and kinds only: `Channel` never serializes its target (webhook URL / address).
 async fn list_channels(State(st): S) -> ApiResult<Json<Vec<Channel>>> {
     Ok(Json(db::list_channels(&st.pool).await?))
-}
-
-async fn create_channel(State(st): S, Json(input): Json<ChannelInput>) -> ApiResult<(StatusCode, Json<Channel>)> {
-    if !["discord", "slack", "email"].contains(&input.kind.as_str()) {
-        return Err(bad("kind must be one of: discord, slack, email"));
-    }
-    if input.target.trim().is_empty() || input.name.trim().is_empty() {
-        return Err(bad("name and target are required"));
-    }
-    let id = db::insert_channel(&st.pool, &input).await?;
-    let c = db::get_channel(&st.pool, id).await?.ok_or_else(not_found)?;
-    Ok((StatusCode::CREATED, Json(c)))
-}
-
-async fn delete_channel(State(st): S, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    if db::delete_channel(&st.pool, id).await? { Ok(StatusCode::NO_CONTENT) } else { Err(not_found()) }
-}
-
-async fn test_channel(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<serde_json::Value>> {
-    let c = db::get_channel(&st.pool, id).await?.ok_or_else(not_found)?;
-    notify::send(&st, &c, "[TEST] Uptimer", "✅ Test notification from Uptimer")
-        .await
-        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
-    Ok(Json(serde_json::json!({ "sent": true })))
 }
 
 // ---------- dashboard ----------
@@ -243,16 +157,24 @@ async fn static_file(uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ChannelSpec, Config};
     use std::sync::Mutex;
 
-    async fn serve(token: Option<&str>) -> String {
-        let path = std::env::temp_dir().join(format!("uptimer-api-test-{}-{}.db", std::process::id(), token.is_some()));
+    const SECRET: &str = "https://discord.com/api/webhooks/123/TOP-SECRET-TOKEN";
+
+    async fn serve() -> String {
+        let path = std::env::temp_dir().join(format!("uptimer-api-test-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+        let cfg = Config {
+            monitors: vec![],
+            channels: vec![ChannelSpec { name: "ops".into(), kind: "discord".into(), target: SECRET.into(), enabled: true }],
+            smtp: None,
+        };
+        db::sync_config(&pool, &cfg).await.unwrap();
         let st = Arc::new(AppState {
             pool,
             http: reqwest::Client::new(),
-            token: token.map(String::from),
             smtp: None,
             retention_days: 90,
             tasks: Mutex::new(Default::default()),
@@ -264,22 +186,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn channels_and_writes_require_token_but_monitor_reads_do_not() {
-        let base = serve(Some("secret")).await;
+    async fn api_is_read_only_and_never_exposes_channel_targets() {
+        let base = serve().await;
         let c = reqwest::Client::new();
-        let status = |r: reqwest::Response| r.status().as_u16();
+        let code = |r: reqwest::Response| r.status().as_u16();
 
-        assert_eq!(status(c.get(format!("{base}/api/summary")).send().await.unwrap()), 200);
-        assert_eq!(status(c.get(format!("{base}/api/incidents")).send().await.unwrap()), 200);
-        assert_eq!(status(c.get(format!("{base}/healthz")).send().await.unwrap()), 200);
+        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels"] {
+            assert_eq!(code(c.get(format!("{base}{path}")).send().await.unwrap()), 200, "{path}");
+        }
 
-        assert_eq!(status(c.get(format!("{base}/api/channels")).send().await.unwrap()), 401);
-        assert_eq!(status(c.get(format!("{base}/api/channels")).bearer_auth("wrong").send().await.unwrap()), 401);
-        assert_eq!(status(c.get(format!("{base}/api/channels")).bearer_auth("secret").send().await.unwrap()), 200);
+        let body = c.get(format!("{base}/api/channels")).send().await.unwrap().text().await.unwrap();
+        assert!(body.contains("ops") && body.contains("discord"), "{body}");
+        assert!(!body.contains("TOP-SECRET") && !body.contains("webhooks") && !body.contains("target"), "{body}");
 
-        let body = serde_json::json!({"name":"a","kind":"discord","target":"https://discord.test/x"});
-        assert_eq!(status(c.post(format!("{base}/api/channels")).json(&body).send().await.unwrap()), 401);
-        assert_eq!(status(c.post(format!("{base}/api/channels")).bearer_auth("secret").json(&body).send().await.unwrap()), 201);
-        assert_eq!(status(c.delete(format!("{base}/api/monitors/1")).send().await.unwrap()), 401);
+        // No write routes exist.
+        let json = serde_json::json!({"name":"x"});
+        assert_eq!(code(c.post(format!("{base}/api/monitors")).json(&json).send().await.unwrap()), 405);
+        assert_eq!(code(c.post(format!("{base}/api/channels")).json(&json).send().await.unwrap()), 405);
+        assert_eq!(code(c.put(format!("{base}/api/monitors/1")).json(&json).send().await.unwrap()), 405);
+        assert_eq!(code(c.delete(format!("{base}/api/monitors/1")).send().await.unwrap()), 405);
+        assert_eq!(code(c.delete(format!("{base}/api/channels/1")).send().await.unwrap()), 404);
+        assert_eq!(code(c.get(format!("{base}/api/nope")).send().await.unwrap()), 404);
     }
 }

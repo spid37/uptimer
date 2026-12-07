@@ -1,0 +1,8 @@
+{
+  "smtp": { "url": "smtps://user:password@smtp.example.com:465", "from": "Uptimer <alerts@example.com>" },
+  "channels": [
+    { "name": "discord-main", "kind": "discord", "target": "https://discord.com/api/webhooks/ID/TOKEN" },
+    { "name": "slack-ops", "kind": "slack", "target": "https://hooks.slack.com/services/T000/B000/XXXX", "enabled": false },
+    { "name": "email-me", "kind": "email", "target": "you@example.com" }
+  ]
+}

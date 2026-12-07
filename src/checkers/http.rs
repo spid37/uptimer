@@ -47,21 +47,36 @@ fn describe(e: &reqwest::Error) -> String {
     if e.is_connect() { format!("connection failed: {msg}") } else { msg }
 }
 
-/// Accepts "200", "200-399", or a comma separated mix such as "200-299,401".
-fn status_matches(spec: &str, status: u16) -> bool {
-    spec.split(',').any(|part| {
+/// Parse "200", "200-399", or a comma separated mix such as "200-299,401" into inclusive ranges.
+pub fn parse_status_spec(spec: &str) -> Result<Vec<(u16, u16)>, String> {
+    let mut out = Vec::new();
+    for part in spec.split(',') {
         let part = part.trim();
+        let num = |s: &str| s.trim().parse::<u16>().map_err(|_| format!("invalid status code in '{part}'"));
         match part.split_once('-') {
-            Some((lo, hi)) => matches!((lo.trim().parse::<u16>(), hi.trim().parse::<u16>()),
-                (Ok(lo), Ok(hi)) if (lo..=hi).contains(&status)),
-            None => part.parse::<u16>().is_ok_and(|s| s == status),
+            Some((lo, hi)) => {
+                let (lo, hi) = (num(lo)?, num(hi)?);
+                if lo > hi {
+                    return Err(format!("range '{part}' is backwards"));
+                }
+                out.push((lo, hi));
+            }
+            None => {
+                let s = num(part)?;
+                out.push((s, s));
+            }
         }
-    })
+    }
+    Ok(out)
+}
+
+fn status_matches(spec: &str, status: u16) -> bool {
+    parse_status_spec(spec).is_ok_and(|ranges| ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&status)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::status_matches;
+    use super::{parse_status_spec, status_matches};
 
     #[test]
     fn status_specs() {
@@ -70,6 +85,10 @@ mod tests {
         assert!(status_matches("200-299,401", 401));
         assert!(status_matches("200", 200));
         assert!(!status_matches("garbage", 200));
+        assert!(parse_status_spec("200-399,404").is_ok());
+        assert!(parse_status_spec("2xx").is_err());
+        assert!(parse_status_spec("300-200").is_err());
+        assert!(parse_status_spec("").is_err());
     }
 }
 
