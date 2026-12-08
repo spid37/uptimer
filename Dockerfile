@@ -10,10 +10,11 @@ RUN mkdir -p src web && echo 'fn main() {}' > src/main.rs \
  && cargo build --release --locked \
  && rm -rf src target/release/uptimer target/release/deps/uptimer* target/release/.fingerprint/uptimer-*
 
-# 2. Build the real thing.
+# 2. Build the real thing. The touch matters: files copied from git can be older
+#    than the stub build, and Cargo would then reuse the stub binary.
 COPY src ./src
 COPY web ./web
-RUN cargo build --release --locked
+RUN touch src/main.rs && cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
