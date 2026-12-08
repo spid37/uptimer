@@ -57,7 +57,7 @@ docker run -d --name uptimer --restart unless-stopped \
   uptimer
 ```
 
-Open <http://localhost:8080>. Config is mounted read-only at `/config` and the database lives in the `uptimer-data` volume. Docker grants `NET_RAW` by default, which ICMP checks need. The image has a built-in health check (`uptimer healthcheck`), so `docker ps` shows whether it is healthy.
+Open <http://localhost:8080>. Config is mounted read-only at `/config` and the database lives in the `uptimer-data` volume. Docker grants `NET_RAW` by default, which ICMP checks need. The image is distroless (no shell or package manager), and has a built-in health check (`uptimer healthcheck`), so `docker ps` shows whether it is healthy.
 
 ### From source
 

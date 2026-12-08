@@ -16,8 +16,11 @@ COPY src ./src
 COPY web ./web
 RUN touch src/main.rs && cargo build --release --locked
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# Distroless: glibc, libgcc and CA certificates only. No shell, no package manager.
+# It matches the bookworm build image's glibc. Runs as root on purpose: the /data bind mount is
+# root-owned and ICMP checks need CAP_NET_RAW. For a shell while debugging, temporarily use the
+# gcr.io/distroless/cc-debian12:debug tag.
+FROM gcr.io/distroless/cc-debian12
 COPY --from=build /app/target/release/uptimer /usr/local/bin/uptimer
 # Config files (monitors.json, optional channels.json) are mounted at /config, not baked into the image.
 ENV UPTIMER_BIND=0.0.0.0:8080 UPTIMER_DB=sqlite:///data/uptimer.db UPTIMER_CONFIG_DIR=/config
