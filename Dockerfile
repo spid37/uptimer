@@ -17,10 +17,10 @@ COPY web ./web
 RUN touch src/main.rs && cargo build --release --locked
 
 # Distroless: glibc, libgcc and CA certificates only. No shell, no package manager.
-# It matches the bookworm build image's glibc. Runs as root on purpose: the /data bind mount is
-# root-owned and ICMP checks need CAP_NET_RAW. For a shell while debugging, temporarily use the
-# gcr.io/distroless/cc-debian12:debug tag.
-FROM gcr.io/distroless/cc-debian12
+# It matches the bookworm build image's glibc. The :nonroot tag runs as UID/GID 65532, so the
+# /data volume must be writable by that user (on a host bind mount: chown 65532:65532).
+# For a shell while debugging, temporarily use the gcr.io/distroless/cc-debian12:debug-nonroot tag.
+FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /app/target/release/uptimer /usr/local/bin/uptimer
 # Config files (monitors.json, optional channels.json) are mounted at /config, not baked into the image.
 ENV UPTIMER_BIND=0.0.0.0:8080 UPTIMER_DB=sqlite:///data/uptimer.db UPTIMER_CONFIG_DIR=/config
