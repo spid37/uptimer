@@ -1,45 +1,286 @@
 # Uptimer
 
-Self-hosted uptime monitor. Probes HTTP(S), TCP, ICMP and gRPC targets, logs downtime as incidents, and alerts via Discord, Slack or email. Configuration lives in JSON files and is validated at startup; the dashboard is read-only.
+A small, self-hosted uptime monitor written in Rust. It probes your services on a schedule, records every check, opens an **incident** when something goes down, alerts you on **Discord, Slack or email**, and shows everything on a read-only status dashboard. It ships as one binary (or one Docker image) with an embedded SQLite database, so there is nothing else to run.
+
+<p align="center">
+  <img src="docs/screenshots/up-desktop-light.png" alt="Dashboard with every service up (light theme)" width="49%">
+  <img src="docs/screenshots/down-desktop-dark.png" alt="Dashboard with one service down and an open incident (dark theme)" width="49%">
+</p>
+
+*Screenshots use demo data. The dashboard follows your OS light or dark setting.*
+
+## Contents
+
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+  - [monitors.json](#monitorsjson)
+  - [Monitor kinds](#monitor-kinds)
+  - [channels.json](#channelsjson)
+  - [Validate before you deploy](#validate-before-you-deploy)
+  - [How config changes are applied](#how-config-changes-are-applied)
+- [Environment variables](#environment-variables)
+- [The dashboard](#the-dashboard)
+- [How alerting works](#how-alerting-works)
+- [Badges for other sites](#badges-for-other-sites)
+- [HTTP endpoints](#http-endpoints)
+- [Deploying](#deploying)
+- [Data, backups and retention](#data-backups-and-retention)
+- [Security notes](#security-notes)
+- [Development](#development)
+- [Licence](#licence)
+
+## Features
+
+- **Four check types:** HTTP(S) (status code and optional keyword), TCP connect, ICMP ping and gRPC health.
+- **Incidents, not noise:** a monitor goes DOWN only after several consecutive failures, one incident is opened per outage, and a recovery closes it. Alerts are sent once per event.
+- **Alerts:** Discord and Slack webhooks and email (SMTP), routed per monitor.
+- **Config as files:** two JSON files, validated on startup. The process refuses to start on an invalid config and lists every problem at once.
+- **Read-only dashboard:** 60-minute history bars, 24h, 7d and 30d uptime, latency, and an incident log. Works on phones.
+- **Public badges:** opt-in SVG badges you can embed on other sites.
+- **Small and boring:** SQLite in WAL mode, graceful shutdown, no external services.
+
+## Quick start
+
+### With Docker Compose
+
+```sh
+git clone https://github.com/spid37/uptimer.git && cd uptimer
+cp config/monitors.example.json config/monitors.json
+# edit config/monitors.json, then optionally:
+cp config/channels.example.json config/channels.json   # add real webhooks; this file is git-ignored
+docker compose up -d --build
+```
+
+Open <http://localhost:8080>. The compose file mounts `./config` at `/config` and keeps the database in a named volume. It also grants `NET_RAW`, which ICMP checks need.
+
+### From source
+
+You need a recent stable Rust toolchain (`rust-toolchain.toml` selects `stable`).
+
+```sh
+cp config/monitors.example.json config/monitors.json
+cargo run --release
+```
+
+The server listens on `0.0.0.0:8080` and writes its database to `data/uptimer.db`. Both are configurable, see [Environment variables](#environment-variables).
 
 ## Configuration
-Set `UPTIMER_CONFIG_DIR` (default `./config`, `/config` in the Docker image):
 
-- `monitors.json` (required): see `config/monitors.example.json`.
-- `channels.json` (optional): see `config/channels.example.json`. **Contains secrets; never commit it** (it is git-ignored).
+Config lives in a directory (`UPTIMER_CONFIG_DIR`, default `./config`, `/config` in the Docker image) holding two files:
 
-Defaults per monitor: `interval_s` 60, `timeout_s` 10 (capped at the interval), `retries` 2 (consecutive failures before DOWN), `enabled` true. `channels` lists the channel names to alert; omit it to alert all enabled channels.
+| File | Required | Contains |
+| --- | --- | --- |
+| `monitors.json` | yes | what to check |
+| `channels.json` | no | where to send alerts, plus optional SMTP settings. **Contains secrets: never commit it.** It is git-ignored and excluded from the Docker build context. |
 
-Check a config without starting the server (exit code 1 and a full error list if invalid):
+Unknown fields are rejected, so a typo such as `intervall_s` is reported instead of silently ignored.
 
-    uptimer validate --dir config
+### monitors.json
 
-On startup an invalid config makes the process exit with every problem listed. Monitors are matched by `name`: new ones are added, changed ones updated (history kept), removed ones archived (history kept, hidden from the dashboard). Changes apply on restart.
+```json
+{
+  "monitors": [
+    {
+      "name": "Website",
+      "kind": "http",
+      "target": "https://example.com",
+      "interval_s": 60,
+      "timeout_s": 10,
+      "retries": 2,
+      "channels": ["discord-main"],
+      "public": true,
+      "slug": "website",
+      "config": { "method": "GET", "expected_status": "200-399", "keyword": "Example Domain" }
+    },
+    { "name": "Postgres", "kind": "tcp", "target": "db.internal:5432" },
+    { "name": "NAS", "kind": "icmp", "target": "192.168.1.10", "channels": ["discord-main", "email-me"] },
+    { "name": "API (gRPC)", "kind": "grpc", "target": "api.internal:50051", "config": { "service": "", "tls": false } }
+  ]
+}
+```
 
-## Environment
-`UPTIMER_CONFIG_DIR`, `UPTIMER_BIND` (`0.0.0.0:8080`), `UPTIMER_DB` (`sqlite://data/uptimer.db`), `UPTIMER_RETENTION_DAYS` (90), and optional `UPTIMER_SMTP_URL` / `UPTIMER_SMTP_FROM` as a fallback when `channels.json` has no `smtp` block.
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Unique display name. Also the identity used to match monitors across restarts. |
+| `kind` | required | `http`, `tcp`, `icmp` or `grpc`. |
+| `target` | required | What to probe; the format depends on the kind, see below. |
+| `interval_s` | `60` | Seconds between checks. Minimum 5. |
+| `timeout_s` | `10` | Per-check timeout. Between 1 and `interval_s`. |
+| `retries` | `2` | Consecutive failures before the monitor is DOWN and an alert is sent. Minimum 1. |
+| `enabled` | `true` | `false` pauses the monitor and closes any open incident. History is kept. |
+| `channels` | all enabled channels | Names of the channels to alert for this monitor. Omit to alert every enabled channel; an empty list alerts none. |
+| `public` | `false` | Allow this monitor to appear in [badges](#badges-for-other-sites). |
+| `slug` | derived from `name` | URL id for badges: lowercase letters, digits and dashes, up to 40 characters, unique. |
+| `config` | `{}` | Kind-specific options, below. |
 
-ICMP checks need `CAP_NET_RAW` (Docker grants it by default).
-- Dashboard assets (mascots, wordmark, fonts) live in `web/assets/`, copied from `brand/`; the page follows the OS light/dark setting.
+### Monitor kinds
+
+| Kind | `target` | `config` options |
+| --- | --- | --- |
+| `http` | A full `http://` or `https://` URL. | `method` (default `GET`), `expected_status` (default `"200-399"`; accepts `"200"`, `"200-299"` or `"200-299,401"`), `keyword` (the response body must contain it; only the first 1 MiB is read). |
+| `tcp` | `host:port`. UP means the TCP connection opened. | none |
+| `icmp` | A hostname or IP address. | none. Needs `CAP_NET_RAW` (Docker grants it by default). |
+| `grpc` | `host:port` or an `http(s)://` URL. Uses the standard gRPC health-checking protocol. | `service` (health service name, default empty string), `tls` (default `false`). |
+
+### channels.json
+
+```json
+{
+  "smtp": { "url": "smtps://user:password@smtp.example.com:465", "from": "Uptimer <alerts@example.com>" },
+  "channels": [
+    { "name": "discord-main", "kind": "discord", "target": "https://discord.com/api/webhooks/ID/TOKEN" },
+    { "name": "slack-ops", "kind": "slack", "target": "https://hooks.slack.com/services/T000/B000/XXXX", "enabled": false },
+    { "name": "email-me", "kind": "email", "target": "you@example.com" }
+  ]
+}
+```
+
+- `discord` and `slack` need a full `https://` webhook URL as `target`.
+- `email` needs a valid address as `target`, plus SMTP settings. Put them in the `smtp` block above, or set `UPTIMER_SMTP_URL` and `UPTIMER_SMTP_FROM` instead.
+- `enabled` defaults to `true`. Set it to `false` to keep a channel in the file without using it.
+- Webhook URLs and SMTP credentials are secrets. They are never logged, never returned by the API and never shown on the dashboard (the footer lists channel names and kinds only).
+
+### Validate before you deploy
+
+Check a config without starting the server. The exit code is 0 when valid and 1 otherwise, with every problem listed:
+
+```sh
+uptimer validate --dir config
+# or, from source:
+cargo run -- validate --dir config
+```
+
+On startup an invalid config makes the process exit with the same list, so a bad edit never leaves you half-configured. Typical errors it catches: unknown fields, bad URLs or `host:port` values, `timeout_s` larger than `interval_s`, duplicate names or slugs, alerts routed to a channel that doesn't exist, and email channels with no SMTP settings.
+
+### How config changes are applied
+
+Config is read **at startup**, so restart (or redeploy) after editing. Monitors are matched by `name`:
+
+- a new name is **added**;
+- an existing name is **updated in place**, keeping its history;
+- a name that is no longer in the file is **archived**: its history is kept but it disappears from the dashboard. Add it back later and it is restored with its history.
+
+Channels are replaced wholesale on each start.
+
+## Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UPTIMER_CONFIG_DIR` | `./config` (`/config` in Docker) | Directory containing the JSON files. `--dir PATH` on the command line overrides it. |
+| `UPTIMER_BIND` | `0.0.0.0:8080` | Address and port to listen on. |
+| `UPTIMER_DB` | `sqlite://data/uptimer.db` (`sqlite:///data/uptimer.db` in Docker) | SQLite database URL. The file is created if it doesn't exist. |
+| `UPTIMER_RETENTION_DAYS` | `90` | Raw check results older than this are deleted. Incidents are kept. |
+| `UPTIMER_SMTP_URL`, `UPTIMER_SMTP_FROM` | unset | SMTP settings for email channels, used when `channels.json` has no `smtp` block. |
+
+## The dashboard
+
+The dashboard at `/` is a single page that refreshes itself every 10 seconds. It is read-only: there is nothing to log into, and nothing on it can change your config.
+
+<p align="center">
+  <img src="docs/screenshots/down-mobile-dark.png" alt="Dashboard on a phone during an outage (dark theme)" width="32%">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/up-mobile-light.png" alt="Dashboard on a phone with everything up (light theme)" width="32%">
+</p>
+
+- **Hero banner:** "All N services are up", or which services are down and for how long, with the last error.
+- **Service cards:** one bar per minute for the last hour (30 bars on small screens), green for up and coral for down, with 24h / 7d / 30d uptime, the latest latency and the check interval. Down services get a coral outline.
+- **Incidents:** a log of recent incidents with start time, duration and reason. An open incident is highlighted with an `Open` tag.
+- **Footer:** which config files and alert channels are active.
+
+A monitor shows as `pending` until it has its first result and `paused` when `enabled` is `false`.
+
+## How alerting works
+
+1. Every check result is stored.
+2. After `retries` failures in a row the monitor is DOWN: an **incident is opened** and a DOWN alert is sent once to the monitor's channels.
+3. Further failures during the same outage do not alert again.
+4. The first successful check **closes the incident** and sends one RECOVERED alert with the downtime.
+5. A blip shorter than `retries` consecutive failures never alerts and never opens an incident.
+
+Alert delivery has a 30 second timeout per channel, and one failing channel never blocks the others. Discord messages are sent with mentions disabled, so error text can't ping `@everyone`. If Uptimer restarts during an outage it picks the open incident back up and does not alert again.
 
 ## Badges for other sites
 
 Monitors are private by default. Set `"public": true` in `monitors.json` to let a monitor appear in badges; the badge id (`slug`) defaults to the name in lowercase with dashes (`"My API"` becomes `my-api`) and can be set with `"slug": "my-api"`.
 
 ```html
-<img src="https://uptimer.s3r.dev/badge/my-api/status.svg" alt="status">
-<img src="https://uptimer.s3r.dev/badge/my-api/uptime.svg?window=7d" alt="uptime">
+<img src="https://uptimer.example.com/badge/my-api/status.svg" alt="status">
+<img src="https://uptimer.example.com/badge/my-api/uptime.svg?window=7d" alt="uptime">
 ```
 
 ```markdown
-[![uptime](https://uptimer.s3r.dev/badge/my-api/uptime.svg)](https://uptimer.s3r.dev)
+[![uptime](https://uptimer.example.com/badge/my-api/uptime.svg)](https://uptimer.example.com)
 ```
+
+Replace `uptimer.example.com` with your own host.
 
 - `status.svg`: the monitor name and `up` / `down` / `pending` / `paused`.
 - `uptime.svg`: uptime over `?window=24h`, `7d` or `30d` (default `30d`), green at 99.5% or more, amber at 95% or more, red below.
-- Badges show only the name, the status and a percentage, never the target, errors or incident details. A private monitor and an unknown slug return the same grey "not found" badge.
+- Badges show only the name, the status and a percentage, never the target, errors or incident details. A private monitor and an unknown slug return the same grey "not found" badge, so a badge can't be used to discover which monitors exist.
 - Responses are cached for about 60 seconds, so a badge can lag the dashboard by a minute.
+- If you put Uptimer behind Cloudflare, check that its **Browser Cache TTL** is set to "Respect Existing Headers"; otherwise browsers may cache badges for hours.
+
+## HTTP endpoints
+
+All endpoints are `GET` and unauthenticated.
+
+| Path | Returns |
+| --- | --- |
+| `/` | The dashboard. |
+| `/healthz` | `ok`. Use it for container or load-balancer health checks. |
+| `/api/summary` | Every monitor with status, uptime, latency and its recent checks. |
+| `/api/monitors`, `/api/monitors/{id}`, `/api/monitors/{id}/checks` | Monitor details and check history. |
+| `/api/incidents` | Recent incidents. |
+| `/api/channels` | Channel names and kinds only. Never the target URLs. |
+| `/badge/{slug}/status.svg`, `/badge/{slug}/uptime.svg` | Public badges, see above. |
+
+Monitor targets in API responses have credentials, query strings and fragments removed.
+
+## Deploying
+
+Uptimer is a single container, so any Docker host works. The image is built from the `Dockerfile` in this repo.
+
+1. **Build** the image from the Dockerfile (Dokploy, Coolify, plain `docker build`, anything).
+2. **Mount config** read-only at `/config`: `monitors.json`, and `channels.json` if you want alerts. Keep `channels.json` out of git; on Dokploy a file mount is a good fit.
+3. **Mount a volume** at `/data` so history survives redeploys.
+4. **Expose port 8080** and put it behind TLS. For ICMP checks the container needs `NET_RAW` (Docker's default).
+5. Use `/healthz` for health checks.
+
+After changing a config file, redeploy or restart the container, because config is read at startup.
+
+## Data, backups and retention
+
+History lives in one SQLite file (`UPTIMER_DB`). Raw check results are pruned after `UPTIMER_RETENTION_DAYS`, and incidents are kept.
+
+To back up while the service is running, use SQLite's online backup instead of copying the file, so the WAL is included consistently:
+
+```sh
+sqlite3 /data/uptimer.db ".backup '/backups/uptimer-$(date +%F).db'"
+```
+
+Only run a single instance against a database file.
+
+## Security notes
+
+- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, redacted targets and error text. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
+- Only monitors with `"public": true` appear in badges.
+- Responses carry a strict Content-Security-Policy and other hardening headers. Remote error text is sanitised before it is stored or sent in an alert.
+- `channels.json` is the only place secrets live. Keep it out of git and images.
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability. Dependencies are checked with `cargo audit` (weekly via GitHub Actions) and `cargo deny check`.
+
+## Development
+
+```sh
+cargo test                 # unit and CLI integration tests
+cargo clippy --all-targets
+cargo deny check           # licences, advisories, sources (needs cargo-deny)
+cargo audit                # needs cargo-audit
+```
+
+The dashboard is a single file, `web/index.html`, embedded into the binary at build time. Assets (mascots, wordmark, self-hosted fonts) are in `web/assets/`, and the design source is in `brand/` and `docs/mockups/`.
 
 ## Licence
 
-The source code is released under the [MIT licence](LICENSE). The Uptimer name and brand assets (the mascot, wordmark and icons in `brand/`, `web/assets/` and `docs/mockups/`) are **not** covered by it and remain all rights reserved; see [brand/LICENSE.md](brand/LICENSE.md). If you fork the project, please swap in your own branding.
+The source code is released under the [MIT licence](LICENSE). The Uptimer name and brand assets (the mascot, wordmark and icons in `brand/`, `web/assets/` and `docs/mockups/`) are **not** covered by it and remain all rights reserved; see [brand/LICENSE.md](brand/LICENSE.md). If you fork the project, please swap in your own branding. The screenshots in `docs/screenshots/` contain the brand assets and are covered by the same notice.
