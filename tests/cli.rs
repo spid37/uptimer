@@ -59,3 +59,29 @@ fn missing_monitors_file_fails() {
     let (ok, _o, err) = validate(&d);
     assert!(!ok && err.contains("monitors.json: not found"), "{err}");
 }
+
+#[test]
+fn healthcheck_reflects_whether_healthz_answers() {
+    use std::io::{Read, Write};
+    let run = |bind: &str| {
+        Command::new(env!("CARGO_BIN_EXE_uptimer")).arg("healthcheck").env("UPTIMER_BIND", bind).status().unwrap().success()
+    };
+    // Nothing listening: unhealthy.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = free.local_addr().unwrap().to_string();
+    drop(free);
+    assert!(!run(&dead));
+    // A server that answers 200 on /healthz: healthy; one that answers 500: unhealthy.
+    for (reply, want) in [("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok", true), ("HTTP/1.1 500 Oops\r\n\r\n", false)] {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let h = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut b = [0u8; 256];
+            let _ = c.read(&mut b);
+            c.write_all(reply.as_bytes()).unwrap();
+        });
+        assert_eq!(run(&addr), want);
+        h.join().unwrap();
+    }
+}

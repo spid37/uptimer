@@ -1,7 +1,19 @@
+# syntax=docker/dockerfile:1
 FROM rust:1.100-bookworm AS build
 WORKDIR /app
-COPY . .
-RUN cargo build --release
+
+# 1. Build the dependencies against a stub main so this layer is cached until
+#    Cargo.toml / Cargo.lock change, not on every source edit.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
+COPY migrations ./migrations
+RUN mkdir -p src web && echo 'fn main() {}' > src/main.rs \
+ && cargo build --release --locked \
+ && rm -rf src target/release/uptimer target/release/deps/uptimer* target/release/.fingerprint/uptimer-*
+
+# 2. Build the real thing.
+COPY src ./src
+COPY web ./web
+RUN cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -10,4 +22,5 @@ COPY --from=build /app/target/release/uptimer /usr/local/bin/uptimer
 ENV UPTIMER_BIND=0.0.0.0:8080 UPTIMER_DB=sqlite:///data/uptimer.db UPTIMER_CONFIG_DIR=/config
 VOLUME /data
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["uptimer", "healthcheck"]
 CMD ["uptimer"]

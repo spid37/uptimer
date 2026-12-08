@@ -42,17 +42,22 @@ A small, self-hosted uptime monitor written in Rust. It probes your services on 
 
 ## Quick start
 
-### With Docker Compose
+### With Docker
 
 ```sh
 git clone https://github.com/spid37/uptimer.git && cd uptimer
 cp config/monitors.example.json config/monitors.json
 # edit config/monitors.json, then optionally:
 cp config/channels.example.json config/channels.json   # add real webhooks; this file is git-ignored
-docker compose up -d --build
+docker build -t uptimer .
+docker run -d --name uptimer --restart unless-stopped \
+  -p 8080:8080 \
+  -v "$PWD/config:/config:ro" \
+  -v uptimer-data:/data \
+  uptimer
 ```
 
-Open <http://localhost:8080>. The compose file mounts `./config` at `/config` and keeps the database in a named volume. It also grants `NET_RAW`, which ICMP checks need.
+Open <http://localhost:8080>. Config is mounted read-only at `/config` and the database lives in the `uptimer-data` volume. Docker grants `NET_RAW` by default, which ICMP checks need. The image has a built-in health check (`uptimer healthcheck`), so `docker ps` shows whether it is healthy.
 
 ### From source
 
@@ -245,7 +250,7 @@ Uptimer is a single container, so any Docker host works. The image is built from
 2. **Mount config** read-only at `/config`: `monitors.json`, and `channels.json` if you want alerts. Keep `channels.json` out of git; on Dokploy a file mount is a good fit.
 3. **Mount a volume** at `/data` so history survives redeploys.
 4. **Expose port 8080** and put it behind TLS. For ICMP checks the container needs `NET_RAW` (Docker's default).
-5. Use `/healthz` for health checks.
+5. Health checks are built in: the image's `HEALTHCHECK` runs `uptimer healthcheck`, which requests `/healthz` on the loopback address. Orchestrators that honour it (Swarm, Compose, Kubernetes via probes) wait for the new container to be healthy before stopping the old one.
 
 After changing a config file, redeploy or restart the container, because config is read at startup.
 

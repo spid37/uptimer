@@ -53,6 +53,21 @@ async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+/// GET /healthz on the loopback address the server binds to (port taken from UPTIMER_BIND).
+fn healthcheck() -> bool {
+    use std::io::{Read, Write};
+    let port = env::var("UPTIMER_BIND").ok().and_then(|b| b.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())).unwrap_or(8080);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    if s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).unwrap_or(0);
+    buf[..n].starts_with(b"HTTP/1.1 200") || buf[..n].starts_with(b"HTTP/1.0 200")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -60,6 +75,11 @@ async fn main() -> anyhow::Result<()> {
     let dir = PathBuf::from(
         dir_arg.cloned().or_else(|| env::var("UPTIMER_CONFIG_DIR").ok()).unwrap_or_else(|| "config".into()),
     );
+
+    // `uptimer healthcheck`: for the container HEALTHCHECK (the slim image has no curl). Exit 0 if /healthz answers 200.
+    if args.first().map(String::as_str) == Some("healthcheck") {
+        exit(if healthcheck() { 0 } else { 1 });
+    }
 
     // `uptimer validate [--dir PATH]`: check the config files and exit (0 = valid, 1 = invalid).
     if args.first().map(String::as_str) == Some("validate") {
