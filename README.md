@@ -39,3 +39,7 @@ Monitors are private by default. Set `"public": true` in `monitors.json` to let 
 - `uptime.svg`: uptime over `?window=24h`, `7d` or `30d` (default `30d`), green at 99.5% or more, amber at 95% or more, red below.
 - Badges show only the name, the status and a percentage, never the target, errors or incident details. A private monitor and an unknown slug return the same grey "not found" badge.
 - Responses are cached for about 60 seconds, so a badge can lag the dashboard by a minute.
+
+## Licence
+
+The source code is released under the [MIT licence](LICENSE). The Uptimer name and brand assets (the mascot, wordmark and icons in `brand/`, `web/assets/` and `docs/mockups/`) are **not** covered by it and remain all rights reserved; see [brand/LICENSE.md](brand/LICENSE.md). If you fork the project, please swap in your own branding.
