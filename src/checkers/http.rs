@@ -286,7 +286,7 @@ mod version_tests {
     fn mon(target: String, config: serde_json::Value) -> Monitor {
         Monitor {
             id: 1, name: "x".into(), kind: "http".into(), target, interval_s: 60, timeout_s: 2, retries: 1, config,
-            enabled: true, channels: None, public: false, slug: None, notify_version_change: false,
+            enabled: true, channels: None, public: false, slug: None, notify_version_change: false, public_errors: false,
         }
     }
 

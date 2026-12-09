@@ -43,6 +43,8 @@ pub struct Monitor {
     pub slug: Option<String>,
     /// Alert channels when the tracked version changes.
     pub notify_version_change: bool,
+    /// Show full error text on the public dashboard (default: category only).
+    pub public_errors: bool,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -56,6 +58,9 @@ pub struct Incident {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct IncidentView {
+    /// Not serialised: tells the API whether the reason may be shown in full.
+    #[serde(skip_serializing)]
+    pub public_errors: bool,
     pub monitor_name: String,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -90,7 +95,7 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
-const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change";
+const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncReport {
@@ -116,7 +121,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
         let config = sqlx::types::Json(m.config.clone());
         if let Some((id, _, _)) = existing.iter().find(|(_, name, _)| *name == m.name) {
             sqlx::query(
-                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,notify_version_change=?,archived=0 WHERE id=?",
+                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,notify_version_change=?,public_errors=?,archived=0 WHERE id=?",
             )
             .bind(&m.kind)
             .bind(&m.target)
@@ -129,6 +134,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(m.public)
             .bind(&m.slug)
             .bind(m.notify_version_change)
+            .bind(m.public_errors)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -143,7 +149,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             report.updated += 1;
         } else {
             sqlx::query(
-                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&m.name)
             .bind(&m.kind)
@@ -157,6 +163,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(m.public)
             .bind(&m.slug)
             .bind(m.notify_version_change)
+            .bind(m.public_errors)
             .bind(ts)
             .execute(&mut *tx)
             .await?;
@@ -279,7 +286,7 @@ pub async fn end_incident(pool: &SqlitePool, id: i64) -> sqlx::Result<i64> {
 
 pub async fn list_incidents(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<IncidentView>> {
     sqlx::query_as(
-        "SELECT m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
+        "SELECT m.public_errors,m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
          FROM incidents i JOIN monitors m ON m.id=i.monitor_id WHERE m.archived=0 ORDER BY i.started_at DESC LIMIT ?",
     )
     .bind(limit)
@@ -348,7 +355,7 @@ mod tests {
     pub fn spec(name: &str, target: &str) -> MonitorSpec {
         MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
-            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false,
+            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false, public_errors: false,
         }
     }
 

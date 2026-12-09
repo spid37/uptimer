@@ -40,6 +40,8 @@ struct MonitorCfg {
     slug: Option<String>,
     /// Alert the monitor's channels when the reported version changes (needs version tracking in `config`).
     notify_version_change: Option<bool>,
+    /// Show the full error text on the public dashboard. Default: a short category ("Timed out", "HTTP 503").
+    public_errors: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +80,8 @@ pub struct MonitorSpec {
     pub slug: Option<String>,
     /// Send an alert when the tracked version changes.
     pub notify_version_change: bool,
+    /// Show full error text publicly (default: category only).
+    pub public_errors: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -344,6 +348,7 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
         public: m.public.unwrap_or(false),
         slug: None,
         notify_version_change: m.notify_version_change.unwrap_or(false),
+        public_errors: m.public_errors.unwrap_or(false),
     }
 }
 

@@ -140,6 +140,9 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let last = recent.last().cloned();
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
         // Only while the config still tracks a version: removing it from monitors.json removes it from the card.
+        let shown = |e: String| if m.public_errors { e } else { crate::checkers::public_category(&e) };
+        let recent: Vec<CheckRow> = recent.into_iter().map(|mut c| { c.error = c.error.take().map(&shown); c }).collect();
+        let last = recent.last().cloned();
         let tracks = m.config.get("version_url").is_some() || m.config.get("version_field").is_some();
         let (version, version_since) = match tracks.then(|| db::latest_version(&st.pool, m.id)) {
             Some(q) => match q.await? {
@@ -172,7 +175,13 @@ struct LimitQuery {
 }
 
 async fn incidents(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::IncidentView>>> {
-    Ok(Json(db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?))
+    let mut list = db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?;
+    for i in &mut list {
+        if !i.public_errors {
+            i.reason = i.reason.take().map(|r| crate::checkers::public_category(&r));
+        }
+    }
+    Ok(Json(list))
 }
 
 async fn version_changes(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::VersionChange>>> {
@@ -338,6 +347,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn errors_are_categories_unless_the_monitor_opts_in() {
+        let (base, pool) = serve_with_pool().await;
+        let c = reqwest::Client::new();
+        let id = db::list_monitors(&pool).await.unwrap().iter().find(|m| m.name == "Public Site").unwrap().id;
+        let detail = "connect failed: Connection refused (os error 111) 10.9.9.9:80";
+        db::insert_check(&pool, id, false, None, Some(detail)).await.unwrap();
+        db::start_incident(&pool, id, detail).await.unwrap();
+        let get = |p: &str| { let (c, u) = (c.clone(), format!("{base}{p}")); async move { c.get(u).send().await.unwrap().text().await.unwrap() } };
+        for p in ["/api/summary", "/api/incidents"] {
+            let body = get(p).await;
+            assert!(body.contains("Connection failed") && !body.contains("10.9.9.9") && !body.contains("os error"), "{p}: {body}");
+        }
+        sqlx::query("UPDATE monitors SET public_errors=1 WHERE id=?").bind(id).execute(&pool).await.unwrap();
+        for p in ["/api/summary", "/api/incidents"] {
+            assert!(get(p).await.contains("10.9.9.9:80"), "{p} opt-in");
+        }
+    }
+
+    #[tokio::test]
     async fn removed_monitors_disappear_from_every_route() {
         let (base, pool) = serve_with_pool().await;
         let c = reqwest::Client::new();
@@ -352,7 +380,7 @@ mod tests {
 
         // Drop it from the config: archived.
         let keep = crate::config::MonitorSpec { name: "Public Site".into(), kind: "tcp".into(), target: "10.0.0.5:80".into(), interval_s: 60,
-            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false };
+            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false, public_errors: false };
         db::sync_config(&pool, &Config { monitors: vec![keep], channels: vec![], smtp: None }).await.unwrap();
         for path in ["/api/incidents", "/api/version-changes", "/api/summary"] {
             let body = get(format!("{base}{path}")).await;
@@ -372,7 +400,7 @@ mod tests {
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false,
+            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false, public_errors: false,
         };
         let cfg = Config {
             monitors: vec![
@@ -398,7 +426,7 @@ mod tests {
         let m = Monitor {
             id: 1, name: "x".into(), kind: "http".into(), target: "https://u:p@x.example/hook/SECRET?t=1".into(),
             interval_s: 60, timeout_s: 10, retries: 2, enabled: true, channels: Some(vec!["ops-private".into()]),
-            public: true, slug: Some("slug-secret".into()), notify_version_change: true,
+            public: true, slug: Some("slug-secret".into()), notify_version_change: true, public_errors: false,
             config: serde_json::json!({"keyword": "KW-SECRET", "version_url": "https://x.example/v?token=TOK", "version_field": "v"}),
         };
         let out = serde_json::to_string(&public(m)).unwrap();

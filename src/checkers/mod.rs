@@ -54,6 +54,36 @@ pub async fn run(client: &reqwest::Client, m: &Monitor) -> CheckResult {
     r
 }
 
+/// What the public dashboard shows instead of the raw error: one of a fixed set of strings, so nothing the target or
+/// a library says (IPs, hostnames, TLS details, remote messages) can leak. The only copied text is a status code,
+/// and only digits are taken from it.
+pub fn public_category(detail: &str) -> String {
+    let d = detail.to_ascii_lowercase();
+    if let Some(rest) = d.strip_prefix("unexpected status ") {
+        let code: String = rest.chars().take_while(|c| c.is_ascii_digit()).take(3).collect();
+        if !code.is_empty() {
+            return format!("HTTP {code}");
+        }
+    }
+    let has = |ks: &[&str]| ks.iter().any(|k| d.contains(k));
+    let c = if has(&["timed out", "timeout", "deadline"]) {
+        "Timed out"
+    } else if has(&["dns", "lookup", "resolve", "name or service", "no such host"]) {
+        "DNS lookup failed"
+    } else if has(&["tls", "ssl", "certificate", "handshake"]) {
+        "TLS error"
+    } else if d.starts_with("expected keyword") {
+        "Expected content not found"
+    } else if d.starts_with("health status") {
+        "Service not serving"
+    } else if has(&["connect", "refused", "reset", "unreachable", "broken pipe"]) {
+        "Connection failed"
+    } else {
+        "Check failed"
+    };
+    c.to_string()
+}
+
 fn sanitize(s: &str) -> String {
     let clean: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     if clean.chars().count() > 300 { clean.chars().take(300).collect::<String>() + "…" } else { clean }
@@ -61,6 +91,25 @@ fn sanitize(s: &str) -> String {
 
 #[cfg(test)]
 mod sanitize_tests {
+    #[test]
+    fn public_category_is_a_fixed_safe_set() {
+        use super::public_category as c;
+        assert_eq!(c("unexpected status 503 (expected 200-299)"), "HTTP 503");
+        assert_eq!(c("check timed out"), "Timed out");
+        assert_eq!(c("connect timed out"), "Timed out");
+        assert_eq!(c("connection failed: error trying to connect: tcp connect error: Connection refused (os error 111) 10.0.0.9:5432"), "Connection failed");
+        assert_eq!(c("DNS lookup failed: failed to lookup address information for db.internal"), "DNS lookup failed");
+        assert_eq!(c("connection failed: invalid peer certificate: UnknownIssuer"), "TLS error");
+        assert_eq!(c("expected keyword not found in response"), "Expected content not found");
+        assert_eq!(c("health status NOT_SERVING"), "Service not serving");
+        assert_eq!(c("health RPC failed: Unknown secret-from-remote"), "Check failed");
+        for leaky in ["10.0.0.9", "db.internal", "secret-from-remote", "5432"] {
+            for d in ["connection failed: refused 10.0.0.9:5432", "DNS lookup failed: db.internal", "health RPC failed: Unknown secret-from-remote"] {
+                assert!(!c(d).contains(leaky), "{d}");
+            }
+        }
+    }
+
     #[test]
     fn strips_control_chars_and_truncates() {
         assert_eq!(super::sanitize("a\nb\r\x1b[31mc"), "a b  [31mc");
