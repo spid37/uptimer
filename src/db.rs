@@ -20,7 +20,8 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+/// Internal record. Deliberately not `Serialize`: the public API uses `api::PublicMonitor` instead.
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Monitor {
     pub id: i64,
     pub name: String,
@@ -35,8 +36,10 @@ pub struct Monitor {
     /// Channel names this monitor alerts; `None` means all enabled channels.
     #[sqlx(json(nullable))]
     pub channels: Option<Vec<String>>,
-    /// Badges may show this monitor (opt-in).
+    /// Badges may show this monitor (opt-in). Badge lookups filter in SQL; kept on the record for completeness.
+    #[allow(dead_code)]
     pub public: bool,
+    #[allow(dead_code)]
     pub slug: Option<String>,
     /// Alert channels when the tracked version changes.
     pub notify_version_change: bool,

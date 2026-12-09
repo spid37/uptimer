@@ -82,15 +82,19 @@ fn redact_target(target: &str) -> String {
     }
 }
 
-fn public(mut m: Monitor) -> Monitor {
-    m.target = redact_target(&m.target);
-    // The version URL can carry a token just like the target, and `config` is serialised on the public API.
-    if let Some(u) = m.config.get_mut("version_url")
-        && let Some(raw) = u.as_str()
-    {
-        *u = serde_json::Value::String(redact_target(raw));
-    }
-    m
+/// What the public API says about a monitor. An explicit allowlist: the internal `Monitor` record (config, alert
+/// channel routing, retries, slug, ...) is never serialised, so a new config field can't leak by default.
+#[derive(Serialize)]
+struct PublicMonitor {
+    id: i64,
+    name: String,
+    kind: String,
+    target: String,
+    interval_s: i64,
+}
+
+fn public(m: Monitor) -> PublicMonitor {
+    PublicMonitor { id: m.id, name: m.name, kind: m.kind, target: redact_target(&m.target), interval_s: m.interval_s }
 }
 
 /// Single definition of a monitor's state, shared by the dashboard API and the public badges.
@@ -109,7 +113,7 @@ pub fn monitor_state(enabled: bool, open_incident: bool, has_checks: bool) -> &'
 #[derive(Serialize)]
 struct MonitorStatus {
     #[serde(flatten)]
-    monitor: Monitor,
+    monitor: PublicMonitor,
     status: &'static str,
     last_checked: Option<i64>,
     last_latency_ms: Option<i64>,
@@ -154,11 +158,11 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
     Ok(Json(out))
 }
 
-async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<Monitor>>> {
+async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<PublicMonitor>>> {
     Ok(Json(db::list_monitors(&st.pool).await?.into_iter().map(public).collect()))
 }
 
-async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<Monitor>> {
+async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<PublicMonitor>> {
     db::get_monitor(&st.pool, id).await?.map(|m| Json(public(m))).ok_or_else(not_found)
 }
 
@@ -380,15 +384,17 @@ mod tests {
     }
 
     #[test]
-    fn public_monitor_view_redacts_version_url_credentials() {
+    fn public_monitor_view_is_an_allowlist_with_no_config() {
         let m = Monitor {
-            id: 1, name: "x".into(), kind: "http".into(), target: "https://x.example".into(), interval_s: 60,
-            timeout_s: 10, retries: 2, enabled: true, channels: None, public: false, slug: None,
-            notify_version_change: false,
-            config: serde_json::json!({"version_url": "https://u:p@x.example/v?token=SECRET", "version_field": "version"}),
+            id: 1, name: "x".into(), kind: "http".into(), target: "https://u:p@x.example/hook/SECRET?t=1".into(),
+            interval_s: 60, timeout_s: 10, retries: 2, enabled: true, channels: Some(vec!["ops-private".into()]),
+            public: true, slug: Some("slug-secret".into()), notify_version_change: true,
+            config: serde_json::json!({"keyword": "KW-SECRET", "version_url": "https://x.example/v?token=TOK", "version_field": "v"}),
         };
         let out = serde_json::to_string(&public(m)).unwrap();
-        assert!(!out.contains("SECRET") && !out.contains("u:p"), "{out}");
-        assert!(out.contains("\"version_url\":\"https://x.example\""), "{out}");
+        for leaked in ["SECRET", "KW-", "TOK", "u:p", "ops-private", "config", "channels", "slug", "retries", "timeout"] {
+            assert!(!out.contains(leaked), "{leaked} leaked: {out}");
+        }
+        assert_eq!(out, r#"{"id":1,"name":"x","kind":"http","target":"https://x.example","interval_s":60}"#);
     }
 }
