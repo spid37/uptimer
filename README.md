@@ -261,8 +261,8 @@ All endpoints are `GET` and unauthenticated.
 | `/` | The dashboard. |
 | `/healthz` | `ok`. Use it for container or load-balancer health checks. |
 | `/api/summary` | Every monitor with status, uptime, latency and its recent checks. |
-| `/api/monitors`, `/api/monitors/{id}`, `/api/monitors/{id}/checks` | Monitor details and check history. |
 | `/api/incidents` | Recent incidents. |
+| `/api/version-changes` | Recorded version changes. |
 | `/api/channels` | Channel names and kinds only. Never the target URLs. |
 | `/badge/{slug}/status.svg`, `/badge/{slug}/uptime.svg` | Public badges, see above. |
 

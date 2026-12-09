@@ -56,8 +56,6 @@ pub struct Incident {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct IncidentView {
-    pub id: i64,
-    pub monitor_id: i64,
     pub monitor_name: String,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -67,7 +65,6 @@ pub struct IncidentView {
 /// One recorded version change, shown on the dashboard.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct VersionChange {
-    pub monitor_id: i64,
     pub monitor_name: String,
     /// The version before this change; `None` for the first version ever seen.
     pub from_version: Option<String>,
@@ -208,6 +205,7 @@ pub async fn get_public_by_slug(pool: &SqlitePool, slug: &str) -> sqlx::Result<O
         .await
 }
 
+#[cfg(test)]
 pub async fn get_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Monitor>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE id=? AND archived=0")))
         .bind(id)
@@ -243,14 +241,6 @@ pub async fn recent_checks(pool: &SqlitePool, monitor_id: i64, limit: i64) -> sq
     .await?;
     rows.reverse();
     Ok(rows)
-}
-
-pub async fn checks_since(pool: &SqlitePool, monitor_id: i64, since: i64) -> sqlx::Result<Vec<CheckRow>> {
-    sqlx::query_as("SELECT ts,ok,latency_ms,error FROM checks WHERE monitor_id=? AND ts>=? ORDER BY ts LIMIT 5000")
-        .bind(monitor_id)
-        .bind(since)
-        .fetch_all(pool)
-        .await
 }
 
 /// Uptime percentage over the window, or None when there are no checks yet.
@@ -289,7 +279,7 @@ pub async fn end_incident(pool: &SqlitePool, id: i64) -> sqlx::Result<i64> {
 
 pub async fn list_incidents(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<IncidentView>> {
     sqlx::query_as(
-        "SELECT i.id,i.monitor_id,m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
+        "SELECT m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
          FROM incidents i JOIN monitors m ON m.id=i.monitor_id WHERE m.archived=0 ORDER BY i.started_at DESC LIMIT ?",
     )
     .bind(limit)
@@ -327,7 +317,7 @@ pub async fn record_version(pool: &SqlitePool, monitor_id: i64, version: &str) -
 
 pub async fn list_version_changes(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<VersionChange>> {
     sqlx::query_as(
-        "SELECT v.monitor_id,m.name AS monitor_name, \
+        "SELECT m.name AS monitor_name, \
                 (SELECT p.version FROM version_changes p WHERE p.monitor_id=v.monitor_id AND p.id<v.id ORDER BY p.id DESC LIMIT 1) AS from_version, \
                 v.version,v.seen_at \
          FROM version_changes v JOIN monitors m ON m.id=v.monitor_id \
