@@ -38,16 +38,52 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
         if let Some(kw) = keyword
             && !String::from_utf8_lossy(&main_body).contains(kw)
         {
-            return CheckResult::down(format!("keyword '{kw}' not found in response"));
+            // The keyword is config and error text is public, so it is not echoed.
+            return CheckResult::down("expected keyword not found in response");
         }
     }
     let mut result = CheckResult::up(start);
     if let Some(url) = version_url {
-        result.version = fetch_version(client, url, version_field, timeout).await;
+        // Only the time the check has left: a slow version endpoint must never push a healthy check past the
+        // outer timeout in `checkers::run` and turn it into "check timed out".
+        let left = timeout.saturating_sub(start.elapsed());
+        if !left.is_zero() {
+            result.version = fetch_version(url, version_field, left).await;
+        }
     } else if version_from_main {
-        result.version = extract_version(&main_body, version_field);
+        // A redirect to another origin must not get its body published as our version.
+        if same_origin(resp.url().as_str(), &m.target) && !is_html(&resp) {
+            result.version = extract_version(&main_body, version_field);
+        }
     }
     result
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+fn is_html(resp: &reqwest::Response) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("html"))
+}
+
+/// Client for the version endpoint: it never follows redirects, so a hostile or misconfigured endpoint can't
+/// bounce us to an internal URL whose first line then appears on the public dashboard.
+fn version_client() -> &'static reqwest::Client {
+    static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    C.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("uptimer/0.1")
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_default()
+    })
 }
 
 const MAX_BODY: usize = 1 << 20;
@@ -68,17 +104,32 @@ async fn read_body(resp: &mut reqwest::Response, limit: usize, stop_on: Option<&
 }
 
 /// GET the version endpoint. Purely informational: any failure yields `None` and never affects the check.
-async fn fetch_version(client: &reqwest::Client, url: &str, field: Option<&str>, timeout: Duration) -> Option<String> {
-    let mut resp = client.get(url).timeout(timeout).send().await.ok()?;
+async fn fetch_version(url: &str, field: Option<&str>, timeout: Duration) -> Option<String> {
+    let mut resp = match version_client().get(url).timeout(timeout).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!("version endpoint request failed: {}", e.without_url());
+            return None;
+        }
+    };
     if !resp.status().is_success() {
+        tracing::debug!("version endpoint answered {}", resp.status());
+        return None;
+    }
+    if field.is_none() && is_html(&resp) {
+        tracing::debug!("version endpoint returned HTML, not a version");
         return None;
     }
     let body = read_body(&mut resp, MAX_VERSION_BODY, None).await.ok()?;
-    extract_version(&body, field)
+    let v = extract_version(&body, field);
+    if v.is_none() {
+        tracing::debug!("no usable version found in the version endpoint response");
+    }
+    v
 }
 
 /// Pull a version string out of a response body: the JSON value at the dotted `field` path, or (no field) the
-/// first line of the text. The value comes from a remote service and is shown publicly, so it is cleaned and bounded.
+/// first line of the text. Values that aren't plainly version-like (see the allowlist below) are discarded.
 fn extract_version(body: &[u8], field: Option<&str>) -> Option<String> {
     let raw = match field {
         Some(path) => {
@@ -102,9 +153,13 @@ fn extract_version(body: &[u8], field: Option<&str>) -> Option<String> {
         }
         None => String::from_utf8_lossy(body).lines().next().unwrap_or("").to_string(),
     };
-    let clean = super::sanitize(raw.trim());
-    let clean: String = clean.trim().chars().take(MAX_VERSION_LEN).collect();
-    (!clean.is_empty()).then_some(clean)
+    // Allowlist rather than strip: the value is remote-controlled, shown publicly and pasted into chat messages, so
+    // anything that could be markup, a Slack/Discord mention (`<!channel>`), a bidi override or HTML is rejected.
+    let v = raw.trim();
+    let ok = !v.is_empty()
+        && v.chars().count() <= MAX_VERSION_LEN
+        && v.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~' | ':' | '/' | '@' | '#' | '(' | ')' | '[' | ']' | ' '));
+    ok.then(|| v.to_string())
 }
 
 /// Render the error with its full cause chain; reqwest's top-level message
@@ -201,17 +256,27 @@ mod version_tests {
     }
 
     #[test]
-    fn version_is_cleaned_and_bounded() {
+    fn version_must_look_like_a_version() {
         let long = format!(r#"{{"v":"{}"}}"#, "x".repeat(500));
-        assert_eq!(extract_version(long.as_bytes(), Some("v")).unwrap().chars().count(), 64);
-        assert_eq!(extract_version(br#"{"v":"1.0\u001b[31m"}"#, Some("v")).as_deref(), Some("1.0 [31m"));
+        assert_eq!(extract_version(long.as_bytes(), Some("v")), None, "too long");
+        for bad in ["<!channel>", "<!doctype html>", "a&b", "1.0\u{202e}", "v1\u{1b}[31m", "`x`", "@everyone!"] {
+            let j = serde_json::json!({"v": bad}).to_string();
+            assert_eq!(extract_version(j.as_bytes(), Some("v")), None, "{bad:?}");
+        }
+        for good in ["1.4.2", "v2.0.0-rc.1+build.5", "2024-06-01 (abc123)", "release/42", "1.0.0~beta"] {
+            let j = serde_json::json!({"v": good}).to_string();
+            assert_eq!(extract_version(j.as_bytes(), Some("v")).as_deref(), Some(good));
+        }
     }
 
     async fn serve() -> String {
         let app = Router::new()
             .route("/", get(|| async { r#"{"app":"up","version":"3.1.0"}"# }))
             .route("/v", get(|| async { r#"{"version":"9.9.9"}"# }))
-            .route("/broken", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }));
+            .route("/broken", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }))
+            .route("/html", get(|| async { ([("content-type", "text/html")], "release") }))
+            .route("/slow", get(|| async { tokio::time::sleep(std::time::Duration::from_secs(30)).await; "1.0" }))
+            .route("/hop", get(|| async { (StatusCode::FOUND, [("location", "/v")]) }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -242,6 +307,12 @@ mod version_tests {
         let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/broken")}))).await;
         assert!(r.ok && r.version.is_none(), "{r:?}");
 
+        // No redirects, and no HTML pages posing as a version.
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/hop"), "version_field": "version"}))).await;
+        assert!(r.ok && r.version.is_none(), "{r:?}");
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/html")}))).await;
+        assert!(r.ok && r.version.is_none(), "{r:?}");
+
         // Not configured: no version, no extra work.
         let r = checkers::run(&c, &mon(base, serde_json::json!({}))).await;
         assert!(r.ok && r.version.is_none());
@@ -251,5 +322,23 @@ mod version_tests {
     async fn down_checks_carry_no_version() {
         let r = checkers::run(&reqwest::Client::new(), &mon("http://127.0.0.1:1".into(), serde_json::json!({"version_field": "v"}))).await;
         assert!(!r.ok && r.version.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hung_version_endpoint_neither_fails_nor_outlasts_the_check() {
+        let base = serve().await;
+        let mut m = mon(base.clone(), serde_json::json!({"version_url": format!("{base}/slow")}));
+        m.timeout_s = 2;
+        let t = std::time::Instant::now();
+        let r = checkers::run(&reqwest::Client::new(), &m).await;
+        assert!(r.ok && r.version.is_none(), "{r:?}");
+        assert!(t.elapsed() < std::time::Duration::from_millis(2500), "took {:?}", t.elapsed());
+    }
+
+    #[tokio::test]
+    async fn keyword_is_not_echoed_in_the_error() {
+        let base = serve().await;
+        let r = checkers::run(&reqwest::Client::new(), &mon(base, serde_json::json!({"keyword": "KW-SECRET"}))).await;
+        assert!(!r.ok && !r.error.as_deref().unwrap().contains("KW-SECRET"), "{r:?}");
     }
 }

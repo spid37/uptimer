@@ -290,7 +290,7 @@ pub async fn end_incident(pool: &SqlitePool, id: i64) -> sqlx::Result<i64> {
 pub async fn list_incidents(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<IncidentView>> {
     sqlx::query_as(
         "SELECT i.id,i.monitor_id,m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
-         FROM incidents i JOIN monitors m ON m.id=i.monitor_id ORDER BY i.started_at DESC LIMIT ?",
+         FROM incidents i JOIN monitors m ON m.id=i.monitor_id WHERE m.archived=0 ORDER BY i.started_at DESC LIMIT ?",
     )
     .bind(limit)
     .fetch_all(pool)
@@ -330,7 +330,9 @@ pub async fn list_version_changes(pool: &SqlitePool, limit: i64) -> sqlx::Result
         "SELECT v.monitor_id,m.name AS monitor_name, \
                 (SELECT p.version FROM version_changes p WHERE p.monitor_id=v.monitor_id AND p.id<v.id ORDER BY p.id DESC LIMIT 1) AS from_version, \
                 v.version,v.seen_at \
-         FROM version_changes v JOIN monitors m ON m.id=v.monitor_id WHERE m.archived=0 ORDER BY v.id DESC LIMIT ?",
+         FROM version_changes v JOIN monitors m ON m.id=v.monitor_id \
+         WHERE m.archived=0 AND (json_extract(m.config,'$.version_url') IS NOT NULL OR json_extract(m.config,'$.version_field') IS NOT NULL) \
+         ORDER BY v.id DESC LIMIT ?",
     )
     .bind(limit)
     .fetch_all(pool)
@@ -395,10 +397,10 @@ mod tests {
         assert_eq!((active[0].id, active[0].target.as_str()), (a_id, "h:9"));
         assert_eq!(active[0].channels, Some(vec!["c1".to_string()]));
         assert_eq!(recent_checks(&p, a_id, 10).await.unwrap().len(), 1);
-        // Archived monitor: hidden, but its incident is closed and still listed in history.
+        // Archived monitor: hidden everywhere (history is kept in the DB for a later restore), incident closed.
         assert!(get_monitor(&p, b_id).await.unwrap().is_none());
         assert!(open_incident(&p, b_id).await.unwrap().is_none());
-        assert_eq!(list_incidents(&p, 10).await.unwrap().len(), 1);
+        assert!(list_incidents(&p, 10).await.unwrap().is_empty(), "archived monitors' incidents are not served");
         // Channels replaced.
         let names: Vec<_> = list_channels(&p).await.unwrap().into_iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["c2"]);
@@ -513,9 +515,19 @@ mod tests {
         assert_eq!(record_version(&p, id, "1.1").await.unwrap(), Some(Some("1.0".into())));
         assert_eq!(latest_version(&p, id).await.unwrap().unwrap().0, "1.1");
 
+        // Only monitors whose config still tracks a version are listed.
+        assert!(list_version_changes(&p, 10).await.unwrap().is_empty());
+        let mut tracked = spec("a", "h:1");
+        tracked.config = serde_json::json!({"version_field": "v"});
+        sync_config(&p, &cfg(vec![tracked.clone()], vec![])).await.unwrap();
         let list = list_version_changes(&p, 10).await.unwrap();
         assert_eq!((list[0].from_version.as_deref(), list[0].version.as_str()), (Some("1.0"), "1.1"));
         assert_eq!((list[1].from_version.as_deref(), list[1].version.as_str()), (None, "1.0"));
+
+        // Archived: hidden.
+        sync_config(&p, &cfg(vec![], vec![])).await.unwrap();
+        assert!(list_version_changes(&p, 10).await.unwrap().is_empty());
+        sync_config(&p, &cfg(vec![tracked], vec![])).await.unwrap();
 
         // Everything is "old", but the current version is kept so the dashboard still knows it.
         prune_checks(&p, now() + 10).await.unwrap();

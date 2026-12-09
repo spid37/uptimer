@@ -36,6 +36,9 @@ pub struct Tracker {
     pub failures: i64,
     /// Last version seen, so an unchanged value costs no DB write and a missing one never counts as a change.
     pub version: Option<String>,
+    /// A different version seen once. It must be seen on two checks in a row before it counts, so a rolling
+    /// deploy or a load balancer with mixed versions can't flip-flop the history and spam alerts.
+    pub candidate: Option<String>,
 }
 
 /// Apply one check result: store it, open/close incidents, and fire alerts.
@@ -46,17 +49,25 @@ pub async fn step(state: &AppState, m: &Monitor, t: &mut Tracker, r: checkers::C
     }
 
     if r.ok {
-        if let Some(v) = r.version.as_deref().filter(|v| t.version.as_deref() != Some(*v)) {
-            match db::record_version(&state.pool, m.id, v).await {
-                Ok(Some(prev)) => {
-                    tracing::info!(monitor = %m.name, "version is now {v}");
-                    t.version = Some(v.to_string());
-                    if let (Some(from), true) = (prev, m.notify_version_change) {
-                        notify::dispatch(state, m, Event::VersionChanged { from, to: v.to_string() }).await;
+        if let Some(v) = r.version.as_deref() {
+            if t.version.as_deref() == Some(v) {
+                t.candidate = None;
+            } else if t.candidate.as_deref() != Some(v) {
+                t.candidate = Some(v.to_string());
+            } else {
+                t.candidate = None;
+                match db::record_version(&state.pool, m.id, v).await {
+                    Ok(prev) => {
+                        t.version = Some(v.to_string());
+                        if let Some(prev) = prev {
+                            tracing::info!(monitor = %m.name, "version is now {v}");
+                            if let (Some(from), true) = (prev, m.notify_version_change) {
+                                notify::dispatch(state, m, Event::VersionChanged { from, to: v.to_string() }).await;
+                            }
+                        }
                     }
+                    Err(e) => tracing::error!(monitor = %m.name, "failed to store version: {e}"),
                 }
-                Ok(None) => t.version = Some(v.to_string()),
-                Err(e) => tracing::error!(monitor = %m.name, "failed to store version: {e}"),
             }
         }
         t.failures = 0;
@@ -89,7 +100,7 @@ pub async fn step(state: &AppState, m: &Monitor, t: &mut Tracker, r: checkers::C
 async fn run_monitor(state: Arc<AppState>, m: Monitor) {
     let open = db::open_incident(&state.pool, m.id).await.ok().flatten().map(|i| i.id);
     let version = db::latest_version(&state.pool, m.id).await.ok().flatten().map(|(v, _)| v);
-    let mut tracker = Tracker { failures: if open.is_some() { m.retries.max(1) } else { 0 }, open, version };
+    let mut tracker = Tracker { failures: if open.is_some() { m.retries.max(1) } else { 0 }, open, version, candidate: None };
 
     // Spread start-up load so every monitor doesn't fire in the same instant.
     let jitter = std::time::SystemTime::now()
@@ -155,7 +166,7 @@ mod tests {
             monitors: vec![MonitorSpec {
                 name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(), interval_s: 5, timeout_s: 1,
                 retries, enabled: true, channels: channels.map(|c| c.into_iter().map(String::from).collect()),
-                config: serde_json::json!({}), public: false, slug: None, notify_version_change: false,
+                config: serde_json::json!({"version_field": "v"}), public: false, slug: None, notify_version_change: false,
             }],
             channels: vec![chan("a", url_a), chan("b", url_b)],
             smtp: None,
@@ -170,7 +181,7 @@ mod tests {
     #[tokio::test]
     async fn down_then_up_makes_one_incident_and_one_alert_each() {
         let (st, m, hits, _) = setup("flow", 2, None).await;
-        let mut t = Tracker { open: None, failures: 0, version: None };
+        let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
 
         step(&st, &m, &mut t, ok()).await;
         step(&st, &m, &mut t, CheckResult::down("boom")).await;
@@ -203,15 +214,18 @@ mod tests {
         for notify in [false, true] {
             let (st, mut m, hits, _) = setup(if notify { "ver-on" } else { "ver-off" }, 1, None).await;
             m.notify_version_change = notify;
-            let mut t = Tracker { open: None, failures: 0, version: None };
+            let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
 
-            step(&st, &m, &mut t, ok_v("1.0")).await; // first sighting: recorded, never alerted
-            step(&st, &m, &mut t, ok_v("1.0")).await; // unchanged
+            step(&st, &m, &mut t, ok_v("1.0")).await;
+            assert!(db::latest_version(&st.pool, m.id).await.unwrap().is_none(), "one sighting is not enough");
+            step(&st, &m, &mut t, ok_v("1.0")).await; // confirmed: recorded, never alerted (first sighting)
             step(&st, &m, &mut t, ok()).await; // endpoint hiccup: no version, no change
             step(&st, &m, &mut t, ok_v("1.0")).await;
             assert!(hits.lock().unwrap().is_empty());
             assert_eq!(db::list_version_changes(&st.pool, 10).await.unwrap().len(), 1);
 
+            step(&st, &m, &mut t, ok_v("1.1")).await;
+            assert_eq!(db::latest_version(&st.pool, m.id).await.unwrap().unwrap().0, "1.0", "unconfirmed");
             step(&st, &m, &mut t, ok_v("1.1")).await;
             let h = hits.lock().unwrap().clone();
             assert_eq!(h.len(), usize::from(notify));
@@ -223,9 +237,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_versions_behind_a_load_balancer_do_not_flap() {
+        let (st, mut m, hits, _) = setup("lb", 1, None).await;
+        m.notify_version_change = true;
+        let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
+        step(&st, &m, &mut t, ok_v("1.0")).await;
+        step(&st, &m, &mut t, ok_v("1.0")).await;
+        for v in ["1.1", "1.0", "1.1", "1.0", "1.1", "1.0"] {
+            step(&st, &m, &mut t, ok_v(v)).await;
+        }
+        assert!(hits.lock().unwrap().is_empty());
+        assert_eq!(db::list_version_changes(&st.pool, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn omitted_channels_alerts_every_channel() {
         let (st, m, a, b) = setup("all", 1, None).await;
-        let mut t = Tracker { open: None, failures: 0, version: None };
+        let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
         step(&st, &m, &mut t, CheckResult::down("x")).await;
         assert_eq!((a.lock().unwrap().len(), b.lock().unwrap().len()), (1, 1));
     }
@@ -233,7 +261,7 @@ mod tests {
     #[tokio::test]
     async fn monitor_channels_list_limits_alerts() {
         let (st, m, a, b) = setup("route", 1, Some(vec!["a"])).await;
-        let mut t = Tracker { open: None, failures: 0, version: None };
+        let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
         step(&st, &m, &mut t, CheckResult::down("x")).await;
         step(&st, &m, &mut t, ok()).await;
         assert_eq!(a.lock().unwrap().len(), 2, "DOWN and UP go to the listed channel");
@@ -243,7 +271,7 @@ mod tests {
     #[tokio::test]
     async fn blip_below_threshold_never_alerts() {
         let (st, m, hits, _) = setup("blip", 3, None).await;
-        let mut t = Tracker { open: None, failures: 0, version: None };
+        let mut t = Tracker { open: None, failures: 0, version: None, candidate: None };
         step(&st, &m, &mut t, CheckResult::down("x")).await;
         step(&st, &m, &mut t, CheckResult::down("x")).await;
         step(&st, &m, &mut t, ok()).await;

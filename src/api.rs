@@ -136,8 +136,13 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let open_incident = db::open_incident(&st.pool, m.id).await?;
         let last = recent.last().cloned();
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
-        let (version, version_since) = match db::latest_version(&st.pool, m.id).await? {
-            Some((v, at)) => (Some(v), Some(at)),
+        // Only while the config still tracks a version: removing it from monitors.json removes it from the card.
+        let tracks = m.config.get("version_url").is_some() || m.config.get("version_field").is_some();
+        let (version, version_since) = match tracks.then(|| db::latest_version(&st.pool, m.id)) {
+            Some(q) => match q.await? {
+                Some((v, at)) => (Some(v), Some(at)),
+                None => (None, None),
+            },
             None => (None, None),
         };
         out.push(MonitorStatus {
@@ -267,7 +272,7 @@ mod tests {
         let c = reqwest::Client::new();
         let code = |r: reqwest::Response| r.status().as_u16();
 
-        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels"] {
+        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels", "/api/version-changes"] {
             assert_eq!(code(c.get(format!("{base}{path}")).send().await.unwrap()), 200, "{path}");
         }
 
@@ -347,14 +352,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archived_monitors_history_is_not_served() {
-        let base = serve_with_monitors().await;
+    async fn removed_monitors_disappear_from_every_route() {
+        let (base, pool) = serve_with_pool().await;
         let c = reqwest::Client::new();
-        assert_eq!(c.get(format!("{base}/api/monitors/1/checks")).send().await.unwrap().status().as_u16(), 200);
-        assert_eq!(c.get(format!("{base}/api/monitors/999/checks")).send().await.unwrap().status().as_u16(), 404);
+        let id = db::list_monitors(&pool).await.unwrap().iter().find(|m| m.name == "Secret Svc").unwrap().id;
+        db::insert_check(&pool, id, false, None, Some("boom")).await.unwrap();
+        db::start_incident(&pool, id, "boom").await.unwrap();
+        db::record_version(&pool, id, "9.9").await.unwrap();
+        let get = |p: String| { let c = c.clone(); async move { c.get(p).send().await.unwrap().text().await.unwrap() } };
+        for path in [format!("/api/monitors/{id}/checks"), "/api/incidents".into(), "/api/version-changes".into()] {
+            assert!(get(format!("{base}{path}")).await.contains(if path.contains("checks") { "boom" } else { "Secret Svc" }), "{path} before");
+        }
+
+        // Drop it from the config: archived.
+        let keep = crate::config::MonitorSpec { name: "Public Site".into(), kind: "tcp".into(), target: "10.0.0.5:80".into(), interval_s: 60,
+            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false };
+        db::sync_config(&pool, &Config { monitors: vec![keep], channels: vec![], smtp: None }).await.unwrap();
+        assert_eq!(c.get(format!("{base}/api/monitors/{id}/checks")).send().await.unwrap().status().as_u16(), 404);
+        assert_eq!(c.get(format!("{base}/api/monitors/{id}")).send().await.unwrap().status().as_u16(), 404);
+        for path in ["/api/incidents", "/api/version-changes", "/api/summary", "/api/monitors"] {
+            let body = get(format!("{base}{path}")).await;
+            assert!(!body.contains("Secret Svc") && !body.contains("boom"), "{path}: {body}");
+        }
     }
 
     async fn serve_with_monitors() -> String {
+        serve_with_pool().await.0
+    }
+
+    async fn serve_with_pool() -> (String, sqlx::SqlitePool) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1000);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("uptimer-badge-test-{}-{n}.db", std::process::id()));
@@ -362,7 +388,7 @@ mod tests {
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({}), public, slug: slug.map(String::from), notify_version_change: false,
+            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false,
         };
         let cfg = Config {
             monitors: vec![
@@ -374,13 +400,13 @@ mod tests {
         };
         db::sync_config(&pool, &cfg).await.unwrap();
         let st = Arc::new(AppState {
-            pool, http: reqwest::Client::new(), smtp: None, retention_days: 90,
+            pool: pool.clone(), http: reqwest::Client::new(), smtp: None, retention_days: 90,
             tasks: Mutex::new(Default::default()), badge_cache: Default::default(),
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, router(st)).await.unwrap() });
-        base
+        (base, pool)
     }
 
     #[test]

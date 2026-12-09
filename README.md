@@ -145,8 +145,10 @@ An `http` monitor can also record which version of the service is running, so th
 
 - `version_url`: a URL that returns the version. Omit it to read the version from the monitor's own `target` response.
 - `version_field`: a dotted path into a JSON response, such as `version` or `build.version`; strings and numbers are accepted. Omit it and the first line of the response body is used as plain text.
-- Tracking is on when either is set. Versions are trimmed, stripped of control characters and cut to 64 characters.
-- A version endpoint that is slow, returns an error or has no version never fails the monitor; the last known version stays on show.
+- Tracking is on when either is set. A version must be at most 64 characters of letters, digits and `. _ - + ~ : / @ # ( ) [ ]` or spaces; anything else (HTML, markup, mentions) is ignored, and so is an HTML response. The version endpoint is never redirected, and it only gets whatever time is left in the check's `timeout_s`.
+- A changed version is recorded once it has been seen on two consecutive checks.
+- A version endpoint that is slow, returns an error or has no version never fails the monitor; the last known version stays on show. Turn on debug logging to see why a version is being ignored.
+- Removing `version_url`/`version_field` from the config removes the version from the dashboard.
 - The dashboard shows the current version on the card and lists recent changes under **Version changes**. The first version seen is recorded without an alert. With `"notify_version_change": true`, later changes are sent to the monitor's channels.
 - The dashboard is public, so a version is visible to anyone who can open it. The API never exposes `version_url` or any other `config`.
 
@@ -224,8 +226,8 @@ A monitor shows as `pending` until it has its first result and `paused` when `en
 2. After `retries` failures in a row the monitor is DOWN: an **incident is opened** and a DOWN alert is sent once to the monitor's channels.
 3. Further failures during the same outage do not alert again.
 4. The first successful check **closes the incident** and sends one RECOVERED alert with the downtime.
-5. If a monitor has `notify_version_change` set, a changed version sends one DEPLOY alert (`1.4.1 → 1.4.2`). Version alerts never open an incident.
 5. A blip shorter than `retries` consecutive failures never alerts and never opens an incident.
+6. If a monitor has `notify_version_change` set, a changed version sends one DEPLOY alert (`1.4.1 → 1.4.2`). A new version must be seen on two checks in a row first, so a rolling deploy doesn't flip-flop. Version alerts never open an incident.
 
 Alert delivery has a 30 second timeout per channel, and one failing channel never blocks the others. Discord messages are sent with mentions disabled, so error text can't ping `@everyone`. If Uptimer restarts during an outage it picks the open incident back up and does not alert again.
 
