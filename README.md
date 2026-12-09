@@ -148,7 +148,7 @@ An `http` monitor can also record which version of the service is running, so th
 - Tracking is on when either is set. Versions are trimmed, stripped of control characters and cut to 64 characters.
 - A version endpoint that is slow, returns an error or has no version never fails the monitor; the last known version stays on show.
 - The dashboard shows the current version on the card and lists recent changes under **Version changes**. The first version seen is recorded without an alert. With `"notify_version_change": true`, later changes are sent to the monitor's channels.
-- The dashboard is public, so a version is visible to anyone who can open it. Credentials and query strings in `version_url` are redacted from the API.
+- The dashboard is public, so a version is visible to anyone who can open it. `version_url` is reduced to its scheme and host in the API.
 
 ### channels.json
 
@@ -292,7 +292,7 @@ Only run a single instance against a database file.
 
 ## Security notes
 
-- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, redacted targets and error text. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
+- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, error text and each monitor's `config` (such as `keyword`). HTTP targets are reduced to scheme and host, so paths, query strings and credentials are never shown; `host:port` targets for TCP, ICMP and gRPC are shown as written. Never put a secret in `keyword`. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
 - Only monitors with `"public": true` appear in badges.
 - Responses carry a strict Content-Security-Policy and other hardening headers. Remote error text is sanitised before it is stored or sent in an alert.
 - `channels.json` is the only place secrets live. Keep it out of git and images.

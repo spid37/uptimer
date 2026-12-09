@@ -73,17 +73,11 @@ async fn security_headers(mut resp: Response) -> Response {
     resp
 }
 
-/// The API is public, so never echo credentials or tokens embedded in a monitor URL
-/// (`https://user:pass@host/?token=...`). Shown: scheme, host, path.
+/// The API is public, so a monitor URL is reduced to its origin (`scheme://host[:port]`): credentials, path,
+/// query and fragment can all carry secrets (`/hook/<token>`, `?key=...`). Non-URL targets (`host:port`) are shown as is.
 fn redact_target(target: &str) -> String {
     match url::Url::parse(target) {
-        Ok(mut u) if !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() => {
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.set_query(None);
-            u.set_fragment(None);
-            u.to_string()
-        }
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => u.origin().ascii_serialization(),
         _ => target.to_string(),
     }
 }
@@ -175,6 +169,8 @@ struct RangeQuery {
 }
 
 async fn checks(State(st): S, Path(id): Path<i64>, Query(q): Query<RangeQuery>) -> ApiResult<Json<Vec<CheckRow>>> {
+    // Archived (removed) monitors are hidden everywhere, including their history.
+    db::get_monitor(&st.pool, id).await?.ok_or_else(not_found)?;
     let range = q.range.unwrap_or(86_400).clamp(60, 30 * 86_400);
     Ok(Json(db::checks_since(&st.pool, id, db::now() - range).await?))
 }
@@ -287,7 +283,8 @@ mod tests {
 
     #[test]
     fn redacts_credentials_and_query_from_public_targets() {
-        assert_eq!(redact_target("https://user:pw@host.example/path?token=abc#x"), "https://host.example/path");
+        assert_eq!(redact_target("https://user:pw@host.example:8443/hook/SECRET?token=abc#x"), "https://host.example:8443");
+        assert_eq!(redact_target("https://s3r.dev/health"), "https://s3r.dev");
         assert_eq!(redact_target("https://s3r.dev"), "https://s3r.dev");
         assert_eq!(redact_target("db.internal:5432"), "db.internal:5432");
         assert_eq!(redact_target("192.168.1.10"), "192.168.1.10");
@@ -345,6 +342,14 @@ mod tests {
         assert!(c.get(format!("{base}/badge/pub/status.svg")).send().await.unwrap().headers().contains_key("x-content-type-options"));
     }
 
+    #[tokio::test]
+    async fn archived_monitors_history_is_not_served() {
+        let base = serve_with_monitors().await;
+        let c = reqwest::Client::new();
+        assert_eq!(c.get(format!("{base}/api/monitors/1/checks")).send().await.unwrap().status().as_u16(), 200);
+        assert_eq!(c.get(format!("{base}/api/monitors/999/checks")).send().await.unwrap().status().as_u16(), 404);
+    }
+
     async fn serve_with_monitors() -> String {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1000);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -384,6 +389,6 @@ mod tests {
         };
         let out = serde_json::to_string(&public(m)).unwrap();
         assert!(!out.contains("SECRET") && !out.contains("u:p"), "{out}");
-        assert!(out.contains("https://x.example/v"), "{out}");
+        assert!(out.contains("\"version_url\":\"https://x.example\""), "{out}");
     }
 }
