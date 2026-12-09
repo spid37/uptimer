@@ -43,6 +43,8 @@ pub struct Monitor {
     pub slug: Option<String>,
     /// Alert channels when the tracked version changes.
     pub notify_version_change: bool,
+    /// Show full error text on the public dashboard (default: category only).
+    pub public_errors: bool,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -56,8 +58,9 @@ pub struct Incident {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct IncidentView {
-    pub id: i64,
-    pub monitor_id: i64,
+    /// Not serialised: tells the API whether the reason may be shown in full.
+    #[serde(skip_serializing)]
+    pub public_errors: bool,
     pub monitor_name: String,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -67,7 +70,6 @@ pub struct IncidentView {
 /// One recorded version change, shown on the dashboard.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct VersionChange {
-    pub monitor_id: i64,
     pub monitor_name: String,
     /// The version before this change; `None` for the first version ever seen.
     pub from_version: Option<String>,
@@ -93,7 +95,7 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
-const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change";
+const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncReport {
@@ -119,7 +121,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
         let config = sqlx::types::Json(m.config.clone());
         if let Some((id, _, _)) = existing.iter().find(|(_, name, _)| *name == m.name) {
             sqlx::query(
-                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,notify_version_change=?,archived=0 WHERE id=?",
+                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,notify_version_change=?,public_errors=?,archived=0 WHERE id=?",
             )
             .bind(&m.kind)
             .bind(&m.target)
@@ -132,6 +134,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(m.public)
             .bind(&m.slug)
             .bind(m.notify_version_change)
+            .bind(m.public_errors)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -146,7 +149,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             report.updated += 1;
         } else {
             sqlx::query(
-                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&m.name)
             .bind(&m.kind)
@@ -160,6 +163,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(m.public)
             .bind(&m.slug)
             .bind(m.notify_version_change)
+            .bind(m.public_errors)
             .bind(ts)
             .execute(&mut *tx)
             .await?;
@@ -208,6 +212,7 @@ pub async fn get_public_by_slug(pool: &SqlitePool, slug: &str) -> sqlx::Result<O
         .await
 }
 
+#[cfg(test)]
 pub async fn get_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Monitor>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE id=? AND archived=0")))
         .bind(id)
@@ -243,14 +248,6 @@ pub async fn recent_checks(pool: &SqlitePool, monitor_id: i64, limit: i64) -> sq
     .await?;
     rows.reverse();
     Ok(rows)
-}
-
-pub async fn checks_since(pool: &SqlitePool, monitor_id: i64, since: i64) -> sqlx::Result<Vec<CheckRow>> {
-    sqlx::query_as("SELECT ts,ok,latency_ms,error FROM checks WHERE monitor_id=? AND ts>=? ORDER BY ts LIMIT 5000")
-        .bind(monitor_id)
-        .bind(since)
-        .fetch_all(pool)
-        .await
 }
 
 /// Uptime percentage over the window, or None when there are no checks yet.
@@ -289,7 +286,7 @@ pub async fn end_incident(pool: &SqlitePool, id: i64) -> sqlx::Result<i64> {
 
 pub async fn list_incidents(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<IncidentView>> {
     sqlx::query_as(
-        "SELECT i.id,i.monitor_id,m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
+        "SELECT m.public_errors,m.name AS monitor_name,i.started_at,i.ended_at,i.reason \
          FROM incidents i JOIN monitors m ON m.id=i.monitor_id WHERE m.archived=0 ORDER BY i.started_at DESC LIMIT ?",
     )
     .bind(limit)
@@ -327,7 +324,7 @@ pub async fn record_version(pool: &SqlitePool, monitor_id: i64, version: &str) -
 
 pub async fn list_version_changes(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<VersionChange>> {
     sqlx::query_as(
-        "SELECT v.monitor_id,m.name AS monitor_name, \
+        "SELECT m.name AS monitor_name, \
                 (SELECT p.version FROM version_changes p WHERE p.monitor_id=v.monitor_id AND p.id<v.id ORDER BY p.id DESC LIMIT 1) AS from_version, \
                 v.version,v.seen_at \
          FROM version_changes v JOIN monitors m ON m.id=v.monitor_id \
@@ -358,7 +355,7 @@ mod tests {
     pub fn spec(name: &str, target: &str) -> MonitorSpec {
         MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
-            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false,
+            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false, public_errors: false,
         }
     }
 

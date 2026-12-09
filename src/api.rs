@@ -1,13 +1,13 @@
 //! Read-only HTTP API and dashboard. All configuration lives in the JSON files; nothing here writes.
 
 use crate::{
-    db::{self, Channel, CheckRow, Incident, Monitor},
+    db::{self, Channel, CheckRow, Monitor},
     state::AppState,
 };
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -39,9 +39,6 @@ fn not_found() -> ApiError {
 pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/summary", get(summary))
-        .route("/monitors", get(list_monitors))
-        .route("/monitors/{id}", get(get_monitor))
-        .route("/monitors/{id}/checks", get(checks))
         .route("/incidents", get(incidents))
         .route("/version-changes", get(version_changes))
         .route("/channels", get(list_channels))
@@ -82,11 +79,11 @@ fn redact_target(target: &str) -> String {
     }
 }
 
-/// What the public API says about a monitor. An explicit allowlist: the internal `Monitor` record (config, alert
-/// channel routing, retries, slug, ...) is never serialised, so a new config field can't leak by default.
+/// What the public API says about a monitor: exactly what the dashboard card shows, nothing more. An explicit
+/// allowlist: the internal `Monitor` record (config, alert channel routing, retries, slug, ...) is never
+/// serialised, so a new config field can't leak by default.
 #[derive(Serialize)]
 struct PublicMonitor {
-    id: i64,
     name: String,
     kind: String,
     target: String,
@@ -94,7 +91,7 @@ struct PublicMonitor {
 }
 
 fn public(m: Monitor) -> PublicMonitor {
-    PublicMonitor { id: m.id, name: m.name, kind: m.kind, target: redact_target(&m.target), interval_s: m.interval_s }
+    PublicMonitor { name: m.name, kind: m.kind, target: redact_target(&m.target), interval_s: m.interval_s }
 }
 
 /// Single definition of a monitor's state, shared by the dashboard API and the public badges.
@@ -111,6 +108,11 @@ pub fn monitor_state(enabled: bool, open_incident: bool, has_checks: bool) -> &'
 }
 
 #[derive(Serialize)]
+struct OpenIncident {
+    started_at: i64,
+}
+
+#[derive(Serialize)]
 struct MonitorStatus {
     #[serde(flatten)]
     monitor: PublicMonitor,
@@ -121,7 +123,8 @@ struct MonitorStatus {
     uptime_24h: Option<f64>,
     uptime_7d: Option<f64>,
     uptime_30d: Option<f64>,
-    open_incident: Option<Incident>,
+    /// Only when the monitor is down: when the outage began.
+    open_incident: Option<OpenIncident>,
     recent: Vec<CheckRow>,
     /// Latest version reported by the service, and when it was first seen (version tracking only).
     version: Option<String>,
@@ -137,6 +140,9 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let last = recent.last().cloned();
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
         // Only while the config still tracks a version: removing it from monitors.json removes it from the card.
+        let shown = |e: String| if m.public_errors { e } else { crate::checkers::public_category(&e) };
+        let recent: Vec<CheckRow> = recent.into_iter().map(|mut c| { c.error = c.error.take().map(&shown); c }).collect();
+        let last = recent.last().cloned();
         let tracks = m.config.get("version_url").is_some() || m.config.get("version_field").is_some();
         let (version, version_since) = match tracks.then(|| db::latest_version(&st.pool, m.id)) {
             Some(q) => match q.await? {
@@ -155,33 +161,12 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
             uptime_24h: db::uptime(&st.pool, m.id, now - 86_400).await?,
             uptime_7d: db::uptime(&st.pool, m.id, now - 7 * 86_400).await?,
             uptime_30d: db::uptime(&st.pool, m.id, now - 30 * 86_400).await?,
-            open_incident,
+            open_incident: open_incident.map(|i| OpenIncident { started_at: i.started_at }),
             recent,
             monitor: public(m),
         });
     }
     Ok(Json(out))
-}
-
-async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<PublicMonitor>>> {
-    Ok(Json(db::list_monitors(&st.pool).await?.into_iter().map(public).collect()))
-}
-
-async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<PublicMonitor>> {
-    db::get_monitor(&st.pool, id).await?.map(|m| Json(public(m))).ok_or_else(not_found)
-}
-
-#[derive(Deserialize)]
-struct RangeQuery {
-    /// Window in seconds (default 24h, max 30d).
-    range: Option<i64>,
-}
-
-async fn checks(State(st): S, Path(id): Path<i64>, Query(q): Query<RangeQuery>) -> ApiResult<Json<Vec<CheckRow>>> {
-    // Archived (removed) monitors are hidden everywhere, including their history.
-    db::get_monitor(&st.pool, id).await?.ok_or_else(not_found)?;
-    let range = q.range.unwrap_or(86_400).clamp(60, 30 * 86_400);
-    Ok(Json(db::checks_since(&st.pool, id, db::now() - range).await?))
 }
 
 #[derive(Deserialize)]
@@ -190,7 +175,13 @@ struct LimitQuery {
 }
 
 async fn incidents(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::IncidentView>>> {
-    Ok(Json(db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?))
+    let mut list = db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?;
+    for i in &mut list {
+        if !i.public_errors {
+            i.reason = i.reason.take().map(|r| crate::checkers::public_category(&r));
+        }
+    }
+    Ok(Json(list))
 }
 
 async fn version_changes(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::VersionChange>>> {
@@ -272,7 +263,7 @@ mod tests {
         let c = reqwest::Client::new();
         let code = |r: reqwest::Response| r.status().as_u16();
 
-        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels", "/api/version-changes"] {
+        for path in ["/healthz", "/api/summary", "/api/incidents", "/api/channels", "/api/version-changes"] {
             assert_eq!(code(c.get(format!("{base}{path}")).send().await.unwrap()), 200, "{path}");
         }
 
@@ -282,10 +273,14 @@ mod tests {
 
         // No write routes exist.
         let json = serde_json::json!({"name":"x"});
-        assert_eq!(code(c.post(format!("{base}/api/monitors")).json(&json).send().await.unwrap()), 405);
+        assert_eq!(code(c.post(format!("{base}/api/summary")).json(&json).send().await.unwrap()), 405);
         assert_eq!(code(c.post(format!("{base}/api/channels")).json(&json).send().await.unwrap()), 405);
-        assert_eq!(code(c.put(format!("{base}/api/monitors/1")).json(&json).send().await.unwrap()), 405);
-        assert_eq!(code(c.delete(format!("{base}/api/monitors/1")).send().await.unwrap()), 405);
+        assert_eq!(code(c.put(format!("{base}/api/summary")).json(&json).send().await.unwrap()), 405);
+        assert_eq!(code(c.delete(format!("{base}/api/summary")).send().await.unwrap()), 405);
+        // Routes the dashboard doesn't use are not served at all.
+        for gone in ["/api/monitors", "/api/monitors/1", "/api/monitors/1/checks"] {
+            assert_eq!(code(c.get(format!("{base}{gone}")).send().await.unwrap()), 404, "{gone}");
+        }
         assert_eq!(code(c.delete(format!("{base}/api/channels/1")).send().await.unwrap()), 404);
         assert_eq!(code(c.get(format!("{base}/api/nope")).send().await.unwrap()), 404);
     }
@@ -352,6 +347,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn errors_are_categories_unless_the_monitor_opts_in() {
+        let (base, pool) = serve_with_pool().await;
+        let c = reqwest::Client::new();
+        let id = db::list_monitors(&pool).await.unwrap().iter().find(|m| m.name == "Public Site").unwrap().id;
+        let detail = "connect failed: Connection refused (os error 111) 10.9.9.9:80";
+        db::insert_check(&pool, id, false, None, Some(detail)).await.unwrap();
+        db::start_incident(&pool, id, detail).await.unwrap();
+        let get = |p: &str| { let (c, u) = (c.clone(), format!("{base}{p}")); async move { c.get(u).send().await.unwrap().text().await.unwrap() } };
+        for p in ["/api/summary", "/api/incidents"] {
+            let body = get(p).await;
+            assert!(body.contains("Connection failed") && !body.contains("10.9.9.9") && !body.contains("os error"), "{p}: {body}");
+        }
+        sqlx::query("UPDATE monitors SET public_errors=1 WHERE id=?").bind(id).execute(&pool).await.unwrap();
+        for p in ["/api/summary", "/api/incidents"] {
+            assert!(get(p).await.contains("10.9.9.9:80"), "{p} opt-in");
+        }
+    }
+
+    #[tokio::test]
     async fn removed_monitors_disappear_from_every_route() {
         let (base, pool) = serve_with_pool().await;
         let c = reqwest::Client::new();
@@ -360,17 +374,15 @@ mod tests {
         db::start_incident(&pool, id, "boom").await.unwrap();
         db::record_version(&pool, id, "9.9").await.unwrap();
         let get = |p: String| { let c = c.clone(); async move { c.get(p).send().await.unwrap().text().await.unwrap() } };
-        for path in [format!("/api/monitors/{id}/checks"), "/api/incidents".into(), "/api/version-changes".into()] {
-            assert!(get(format!("{base}{path}")).await.contains(if path.contains("checks") { "boom" } else { "Secret Svc" }), "{path} before");
+        for path in ["/api/summary", "/api/incidents", "/api/version-changes"] {
+            assert!(get(format!("{base}{path}")).await.contains("Secret Svc"), "{path} before");
         }
 
         // Drop it from the config: archived.
         let keep = crate::config::MonitorSpec { name: "Public Site".into(), kind: "tcp".into(), target: "10.0.0.5:80".into(), interval_s: 60,
-            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false };
+            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false, public_errors: false };
         db::sync_config(&pool, &Config { monitors: vec![keep], channels: vec![], smtp: None }).await.unwrap();
-        assert_eq!(c.get(format!("{base}/api/monitors/{id}/checks")).send().await.unwrap().status().as_u16(), 404);
-        assert_eq!(c.get(format!("{base}/api/monitors/{id}")).send().await.unwrap().status().as_u16(), 404);
-        for path in ["/api/incidents", "/api/version-changes", "/api/summary", "/api/monitors"] {
+        for path in ["/api/incidents", "/api/version-changes", "/api/summary"] {
             let body = get(format!("{base}{path}")).await;
             assert!(!body.contains("Secret Svc") && !body.contains("boom"), "{path}: {body}");
         }
@@ -388,7 +400,7 @@ mod tests {
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false,
+            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false, public_errors: false,
         };
         let cfg = Config {
             monitors: vec![
@@ -414,13 +426,13 @@ mod tests {
         let m = Monitor {
             id: 1, name: "x".into(), kind: "http".into(), target: "https://u:p@x.example/hook/SECRET?t=1".into(),
             interval_s: 60, timeout_s: 10, retries: 2, enabled: true, channels: Some(vec!["ops-private".into()]),
-            public: true, slug: Some("slug-secret".into()), notify_version_change: true,
+            public: true, slug: Some("slug-secret".into()), notify_version_change: true, public_errors: false,
             config: serde_json::json!({"keyword": "KW-SECRET", "version_url": "https://x.example/v?token=TOK", "version_field": "v"}),
         };
         let out = serde_json::to_string(&public(m)).unwrap();
         for leaked in ["SECRET", "KW-", "TOK", "u:p", "ops-private", "config", "channels", "slug", "retries", "timeout"] {
             assert!(!out.contains(leaked), "{leaked} leaked: {out}");
         }
-        assert_eq!(out, r#"{"id":1,"name":"x","kind":"http","target":"https://x.example","interval_s":60}"#);
+        assert_eq!(out, r#"{"name":"x","kind":"http","target":"https://x.example","interval_s":60}"#);
     }
 }

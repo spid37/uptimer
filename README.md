@@ -118,6 +118,7 @@ Unknown fields are rejected, so a typo such as `intervall_s` is reported instead
 | `public` | `false` | Allow this monitor to appear in [badges](#badges-for-other-sites). |
 | `slug` | derived from `name` | URL id for badges: lowercase letters, digits and dashes, up to 40 characters, unique. |
 | `notify_version_change` | `false` | Send a `[DEPLOY]` alert to the monitor's channels when its [tracked version](#tracking-a-services-version) changes. |
+| `public_errors` | `false` | Show the full error text on the public dashboard and API. By default visitors see a short category (`Timed out`, `Connection failed`, `DNS lookup failed`, `TLS error`, `HTTP 503`, ...). Alerts and logs always carry the full text. |
 | `config` | `{}` | Kind-specific options, below. |
 
 ### Monitor kinds
@@ -261,8 +262,8 @@ All endpoints are `GET` and unauthenticated.
 | `/` | The dashboard. |
 | `/healthz` | `ok`. Use it for container or load-balancer health checks. |
 | `/api/summary` | Every monitor with status, uptime, latency and its recent checks. |
-| `/api/monitors`, `/api/monitors/{id}`, `/api/monitors/{id}/checks` | Monitor details and check history. |
 | `/api/incidents` | Recent incidents. |
+| `/api/version-changes` | Recorded version changes. |
 | `/api/channels` | Channel names and kinds only. Never the target URLs. |
 | `/badge/{slug}/status.svg`, `/badge/{slug}/uptime.svg` | Public badges, see above. |
 
@@ -294,7 +295,7 @@ Only run a single instance against a database file.
 
 ## Security notes
 
-- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, intervals, error text and versions. Everything else in `monitors.json` (`config`, `channels`, `retries`, `slug` and so on) stays in the backend: the API only sends an explicit list of fields. HTTP targets are reduced to scheme and host, so paths, query strings and credentials are never shown; `host:port` targets for TCP, ICMP and gRPC are shown as written. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
+- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, intervals, a short error category (`Timed out`, `HTTP 503`, ...) and versions. A monitor with `"public_errors": true` shows its full error text instead. Everything else in `monitors.json` (`config`, `channels`, `retries`, `slug` and so on) stays in the backend: the API only sends an explicit list of fields. HTTP targets are reduced to scheme and host, so paths, query strings and credentials are never shown; `host:port` targets for TCP, ICMP and gRPC are shown as written. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
 - Only monitors with `"public": true` appear in badges.
 - Responses carry a strict Content-Security-Policy and other hardening headers. Remote error text is sanitised before it is stored or sent in an alert.
 - `channels.json` is the only place secrets live. Keep it out of git and images.
