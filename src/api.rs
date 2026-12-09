@@ -43,6 +43,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/monitors/{id}", get(get_monitor))
         .route("/monitors/{id}/checks", get(checks))
         .route("/incidents", get(incidents))
+        .route("/version-changes", get(version_changes))
         .route("/channels", get(list_channels))
         .fallback(|| async { not_found() });
 
@@ -72,24 +73,28 @@ async fn security_headers(mut resp: Response) -> Response {
     resp
 }
 
-/// The API is public, so never echo credentials or tokens embedded in a monitor URL
-/// (`https://user:pass@host/?token=...`). Shown: scheme, host, path.
+/// The API is public, so a monitor URL is reduced to its origin (`scheme://host[:port]`): credentials, path,
+/// query and fragment can all carry secrets (`/hook/<token>`, `?key=...`). Non-URL targets (`host:port`) are shown as is.
 fn redact_target(target: &str) -> String {
     match url::Url::parse(target) {
-        Ok(mut u) if !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() => {
-            let _ = u.set_username("");
-            let _ = u.set_password(None);
-            u.set_query(None);
-            u.set_fragment(None);
-            u.to_string()
-        }
+        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => u.origin().ascii_serialization(),
         _ => target.to_string(),
     }
 }
 
-fn public(mut m: Monitor) -> Monitor {
-    m.target = redact_target(&m.target);
-    m
+/// What the public API says about a monitor. An explicit allowlist: the internal `Monitor` record (config, alert
+/// channel routing, retries, slug, ...) is never serialised, so a new config field can't leak by default.
+#[derive(Serialize)]
+struct PublicMonitor {
+    id: i64,
+    name: String,
+    kind: String,
+    target: String,
+    interval_s: i64,
+}
+
+fn public(m: Monitor) -> PublicMonitor {
+    PublicMonitor { id: m.id, name: m.name, kind: m.kind, target: redact_target(&m.target), interval_s: m.interval_s }
 }
 
 /// Single definition of a monitor's state, shared by the dashboard API and the public badges.
@@ -108,7 +113,7 @@ pub fn monitor_state(enabled: bool, open_incident: bool, has_checks: bool) -> &'
 #[derive(Serialize)]
 struct MonitorStatus {
     #[serde(flatten)]
-    monitor: Monitor,
+    monitor: PublicMonitor,
     status: &'static str,
     last_checked: Option<i64>,
     last_latency_ms: Option<i64>,
@@ -118,6 +123,9 @@ struct MonitorStatus {
     uptime_30d: Option<f64>,
     open_incident: Option<Incident>,
     recent: Vec<CheckRow>,
+    /// Latest version reported by the service, and when it was first seen (version tracking only).
+    version: Option<String>,
+    version_since: Option<i64>,
 }
 
 async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
@@ -128,7 +136,18 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let open_incident = db::open_incident(&st.pool, m.id).await?;
         let last = recent.last().cloned();
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
+        // Only while the config still tracks a version: removing it from monitors.json removes it from the card.
+        let tracks = m.config.get("version_url").is_some() || m.config.get("version_field").is_some();
+        let (version, version_since) = match tracks.then(|| db::latest_version(&st.pool, m.id)) {
+            Some(q) => match q.await? {
+                Some((v, at)) => (Some(v), Some(at)),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
         out.push(MonitorStatus {
+            version,
+            version_since,
             status,
             last_checked: last.as_ref().map(|c| c.ts),
             last_latency_ms: last.as_ref().and_then(|c| c.latency_ms),
@@ -144,11 +163,11 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
     Ok(Json(out))
 }
 
-async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<Monitor>>> {
+async fn list_monitors(State(st): S) -> ApiResult<Json<Vec<PublicMonitor>>> {
     Ok(Json(db::list_monitors(&st.pool).await?.into_iter().map(public).collect()))
 }
 
-async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<Monitor>> {
+async fn get_monitor(State(st): S, Path(id): Path<i64>) -> ApiResult<Json<PublicMonitor>> {
     db::get_monitor(&st.pool, id).await?.map(|m| Json(public(m))).ok_or_else(not_found)
 }
 
@@ -159,6 +178,8 @@ struct RangeQuery {
 }
 
 async fn checks(State(st): S, Path(id): Path<i64>, Query(q): Query<RangeQuery>) -> ApiResult<Json<Vec<CheckRow>>> {
+    // Archived (removed) monitors are hidden everywhere, including their history.
+    db::get_monitor(&st.pool, id).await?.ok_or_else(not_found)?;
     let range = q.range.unwrap_or(86_400).clamp(60, 30 * 86_400);
     Ok(Json(db::checks_since(&st.pool, id, db::now() - range).await?))
 }
@@ -170,6 +191,10 @@ struct LimitQuery {
 
 async fn incidents(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::IncidentView>>> {
     Ok(Json(db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?))
+}
+
+async fn version_changes(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::VersionChange>>> {
+    Ok(Json(db::list_version_changes(&st.pool, q.limit.unwrap_or(20).clamp(1, 200)).await?))
 }
 
 /// Names and kinds only: `Channel` never serializes its target (webhook URL / address).
@@ -247,7 +272,7 @@ mod tests {
         let c = reqwest::Client::new();
         let code = |r: reqwest::Response| r.status().as_u16();
 
-        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels"] {
+        for path in ["/healthz", "/api/summary", "/api/monitors", "/api/incidents", "/api/channels", "/api/version-changes"] {
             assert_eq!(code(c.get(format!("{base}{path}")).send().await.unwrap()), 200, "{path}");
         }
 
@@ -267,7 +292,8 @@ mod tests {
 
     #[test]
     fn redacts_credentials_and_query_from_public_targets() {
-        assert_eq!(redact_target("https://user:pw@host.example/path?token=abc#x"), "https://host.example/path");
+        assert_eq!(redact_target("https://user:pw@host.example:8443/hook/SECRET?token=abc#x"), "https://host.example:8443");
+        assert_eq!(redact_target("https://s3r.dev/health"), "https://s3r.dev");
         assert_eq!(redact_target("https://s3r.dev"), "https://s3r.dev");
         assert_eq!(redact_target("db.internal:5432"), "db.internal:5432");
         assert_eq!(redact_target("192.168.1.10"), "192.168.1.10");
@@ -325,7 +351,36 @@ mod tests {
         assert!(c.get(format!("{base}/badge/pub/status.svg")).send().await.unwrap().headers().contains_key("x-content-type-options"));
     }
 
+    #[tokio::test]
+    async fn removed_monitors_disappear_from_every_route() {
+        let (base, pool) = serve_with_pool().await;
+        let c = reqwest::Client::new();
+        let id = db::list_monitors(&pool).await.unwrap().iter().find(|m| m.name == "Secret Svc").unwrap().id;
+        db::insert_check(&pool, id, false, None, Some("boom")).await.unwrap();
+        db::start_incident(&pool, id, "boom").await.unwrap();
+        db::record_version(&pool, id, "9.9").await.unwrap();
+        let get = |p: String| { let c = c.clone(); async move { c.get(p).send().await.unwrap().text().await.unwrap() } };
+        for path in [format!("/api/monitors/{id}/checks"), "/api/incidents".into(), "/api/version-changes".into()] {
+            assert!(get(format!("{base}{path}")).await.contains(if path.contains("checks") { "boom" } else { "Secret Svc" }), "{path} before");
+        }
+
+        // Drop it from the config: archived.
+        let keep = crate::config::MonitorSpec { name: "Public Site".into(), kind: "tcp".into(), target: "10.0.0.5:80".into(), interval_s: 60,
+            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false };
+        db::sync_config(&pool, &Config { monitors: vec![keep], channels: vec![], smtp: None }).await.unwrap();
+        assert_eq!(c.get(format!("{base}/api/monitors/{id}/checks")).send().await.unwrap().status().as_u16(), 404);
+        assert_eq!(c.get(format!("{base}/api/monitors/{id}")).send().await.unwrap().status().as_u16(), 404);
+        for path in ["/api/incidents", "/api/version-changes", "/api/summary", "/api/monitors"] {
+            let body = get(format!("{base}{path}")).await;
+            assert!(!body.contains("Secret Svc") && !body.contains("boom"), "{path}: {body}");
+        }
+    }
+
     async fn serve_with_monitors() -> String {
+        serve_with_pool().await.0
+    }
+
+    async fn serve_with_pool() -> (String, sqlx::SqlitePool) {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1000);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("uptimer-badge-test-{}-{n}.db", std::process::id()));
@@ -333,7 +388,7 @@ mod tests {
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({}), public, slug: slug.map(String::from),
+            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false,
         };
         let cfg = Config {
             monitors: vec![
@@ -345,12 +400,27 @@ mod tests {
         };
         db::sync_config(&pool, &cfg).await.unwrap();
         let st = Arc::new(AppState {
-            pool, http: reqwest::Client::new(), smtp: None, retention_days: 90,
+            pool: pool.clone(), http: reqwest::Client::new(), smtp: None, retention_days: 90,
             tasks: Mutex::new(Default::default()), badge_cache: Default::default(),
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, router(st)).await.unwrap() });
-        base
+        (base, pool)
+    }
+
+    #[test]
+    fn public_monitor_view_is_an_allowlist_with_no_config() {
+        let m = Monitor {
+            id: 1, name: "x".into(), kind: "http".into(), target: "https://u:p@x.example/hook/SECRET?t=1".into(),
+            interval_s: 60, timeout_s: 10, retries: 2, enabled: true, channels: Some(vec!["ops-private".into()]),
+            public: true, slug: Some("slug-secret".into()), notify_version_change: true,
+            config: serde_json::json!({"keyword": "KW-SECRET", "version_url": "https://x.example/v?token=TOK", "version_field": "v"}),
+        };
+        let out = serde_json::to_string(&public(m)).unwrap();
+        for leaked in ["SECRET", "KW-", "TOK", "u:p", "ops-private", "config", "channels", "slug", "retries", "timeout"] {
+            assert!(!out.contains(leaked), "{leaked} leaked: {out}");
+        }
+        assert_eq!(out, r#"{"id":1,"name":"x","kind":"http","target":"https://x.example","interval_s":60}"#);
     }
 }

@@ -13,14 +13,16 @@ pub struct CheckResult {
     pub ok: bool,
     pub latency_ms: Option<i64>,
     pub error: Option<String>,
+    /// Version the service reported (http monitors with version tracking). Informational only.
+    pub version: Option<String>,
 }
 
 impl CheckResult {
     pub fn up(start: Instant) -> Self {
-        Self { ok: true, latency_ms: Some(start.elapsed().as_millis() as i64), error: None }
+        Self { ok: true, latency_ms: Some(start.elapsed().as_millis() as i64), error: None, version: None }
     }
     pub fn down(msg: impl Into<String>) -> Self {
-        Self { ok: false, latency_ms: None, error: Some(msg.into()) }
+        Self { ok: false, latency_ms: None, error: Some(msg.into()), version: None }
     }
 }
 
@@ -44,6 +46,10 @@ pub async fn run(client: &reqwest::Client, m: &Monitor) -> CheckResult {
     // public dashboard and sent to chat, so strip control characters (log forging) and bound the length.
     if let Some(e) = r.error.take() {
         r.error = Some(sanitize(&e));
+    }
+    // A version is only meaningful alongside a successful check.
+    if !r.ok {
+        r.version = None;
     }
     r
 }

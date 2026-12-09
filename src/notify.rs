@@ -5,6 +5,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 pub enum Event {
     Down { reason: String },
     Recovered { downtime_secs: i64 },
+    VersionChanged { from: String, to: String },
 }
 
 fn human(secs: i64) -> String {
@@ -24,6 +25,10 @@ fn render(m: &Monitor, e: &Event) -> (String, String) {
         Event::Recovered { downtime_secs } => (
             format!("[UP] {}", m.name),
             format!("🟢 {} is back UP after {}\n{} ({})", m.name, human(*downtime_secs), m.target, m.kind),
+        ),
+        Event::VersionChanged { from, to } => (
+            format!("[DEPLOY] {}", m.name),
+            format!("🔄 {} version changed\n{} → {}", m.name, from, to),
         ),
     }
 }

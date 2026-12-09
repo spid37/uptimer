@@ -101,6 +101,7 @@ footer code{font-size:12px}
  .c-svc{grid-column:1/-1}
  .row em{display:block;font-style:normal;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
  .c-why{grid-column:1/-1}
+ .vt .row{grid-template-columns:1fr 1fr}
  .card.tbl{padding:0}
  .empty{padding:16px} .empty img{height:52px}
  footer{font-size:11.5px}
@@ -114,6 +115,10 @@ footer code{font-size:12px}
 .hero.none{background:var(--card);border-color:var(--line)}
 .err-note{color:var(--coral);font-size:12px;margin:-6px 0 12px}
 .b{min-width:2px}
+.stat code{font-weight:600;font-size:12.5px;overflow-wrap:anywhere}
+.stat small{color:var(--muted)}
+@media (min-width:601px){.vt .thead,.vt .row{grid-template-columns:1.2fr 2fr 1fr}}
+.ver-arrow{color:var(--muted);margin:0 6px}
 .dot.none{background:var(--none)}
 .hero.bad .mascot{width:auto}
 @media (prefers-color-scheme:light){.card{box-shadow:0 1px 2px rgba(11,33,80,.05)}}
@@ -130,6 +135,7 @@ footer code{font-size:12px}
   <div id="monitors"></div>
   <div class="sec"><h2>Incidents</h2><span id="inc-count"></span></div>
   <div id="incidents"></div>
+  <div id="versions"></div>
   <footer>
     <span id="footer"></span><br>
     <span class="pow">Powered by <picture><source media="(prefers-color-scheme: dark)" srcset="/assets/wordmark-white.svg?v=2"><img class="wm sm" src="/assets/wordmark.svg?v=2" alt="uptimer"></picture></span>
@@ -181,6 +187,7 @@ function monitorCard(m) {
       <div class="stat"><span>30d</span><strong>${pct(m.uptime_30d)}</strong></div>
       <div class="stat"><span>latency</span><strong>${m.last_latency_ms == null ? '—' : m.last_latency_ms + ' ms'}</strong></div>
       <div class="stat"><span>every</span><strong>${m.interval_s}s</strong></div>
+      ${m.version ? `<div class="stat" title="Since ${esc(when(m.version_since))}"><span>version</span><code>${esc(m.version)}</code><small>· ${esc(ago(m.version_since))}</small></div>` : ''}
     </div></article>`;
 }
 
@@ -219,9 +226,18 @@ function incidents(incs) {
   return `<div class="card tbl"><div class="thead"><span>Service</span><span>Started</span><span>Duration</span><span>Reason</span></div>${rows}</div>`;
 }
 
+function versionChanges(vs) {
+  if (!vs.length) return '';
+  const rows = vs.map(v => `<div class="row">
+      <span class="c-svc"><span class="dot up"></span>${esc(v.monitor_name)}</span>
+      <span class="c-ver"><em>Version</em>${v.from_version ? `<code>${esc(v.from_version)}</code><span class="ver-arrow">→</span>` : ''}<code>${esc(v.version)}</code>${v.from_version ? '' : ' <small>first seen</small>'}</span>
+      <span class="c-start"><em>When</em>${esc(ago(v.seen_at))}</span></div>`).join('');
+  return `<div class="sec"><h2>Version changes</h2><span></span></div><div class="card tbl vt"><div class="thead"><span>Service</span><span>Version</span><span>When</span></div>${rows}</div>`;
+}
+
 async function refresh() {
   try {
-    const [mons, incs, chans] = await Promise.all([api('/summary'), api('/incidents?limit=30'), api('/channels')]);
+    const [mons, incs, chans, vers] = await Promise.all([api('/summary'), api('/incidents?limit=30'), api('/channels'), api('/version-changes?limit=10')]);
     $('#hero').outerHTML = hero(mons, incs).replace('<section', '<section id="hero"');
     $('#monitors').innerHTML = mons.map(monitorCard).join('');
     $('#svc-count').innerHTML = `${mons.length} service${mons.length === 1 ? '' : 's'} · last <span class="win"></span>`;
@@ -229,6 +245,7 @@ async function refresh() {
     $('#inc-count').className = open ? 'open-count' : '';
     $('#inc-count').textContent = open ? open + ' open' : '';
     $('#incidents').innerHTML = incidents(incs);
+    $('#versions').innerHTML = versionChanges(vers);
     const last = Math.max(0, ...mons.map(m => m.last_checked || 0));
     $('#updated').textContent = last ? 'Status · updated ' + clock(last) : 'Status';
     $('#footer').innerHTML = 'Configured via <code>monitors.json</code> / <code>channels.json</code> · <span class="nw">alerts: ' +

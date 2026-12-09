@@ -117,16 +117,40 @@ Unknown fields are rejected, so a typo such as `intervall_s` is reported instead
 | `channels` | all enabled channels | Names of the channels to alert for this monitor. Omit to alert every enabled channel; an empty list alerts none. |
 | `public` | `false` | Allow this monitor to appear in [badges](#badges-for-other-sites). |
 | `slug` | derived from `name` | URL id for badges: lowercase letters, digits and dashes, up to 40 characters, unique. |
+| `notify_version_change` | `false` | Send a `[DEPLOY]` alert to the monitor's channels when its [tracked version](#tracking-a-services-version) changes. |
 | `config` | `{}` | Kind-specific options, below. |
 
 ### Monitor kinds
 
 | Kind | `target` | `config` options |
 | --- | --- | --- |
-| `http` | A full `http://` or `https://` URL. | `method` (default `GET`), `expected_status` (default `"200-399"`; accepts `"200"`, `"200-299"` or `"200-299,401"`), `keyword` (the response body must contain it; only the first 1 MiB is read). |
+| `http` | A full `http://` or `https://` URL. | `method` (default `GET`), `expected_status` (default `"200-399"`; accepts `"200"`, `"200-299"` or `"200-299,401"`), `keyword` (the response body must contain it; only the first 1 MiB is read), `version_url` and `version_field` (see [tracking a service's version](#tracking-a-services-version)). |
 | `tcp` | `host:port`. UP means the TCP connection opened. | none |
 | `icmp` | A hostname or IP address. | none. Needs `CAP_NET_RAW` (Docker grants it by default). |
 | `grpc` | `host:port` or an `http(s)://` URL. Uses the standard gRPC health-checking protocol. | `service` (health service name, default empty string), `tls` (default `false`). |
+
+### Tracking a service's version
+
+An `http` monitor can also record which version of the service is running, so the dashboard shows when it was deployed.
+
+```json
+{
+  "name": "API",
+  "kind": "http",
+  "target": "https://api.example.com/health",
+  "notify_version_change": true,
+  "config": { "version_url": "https://api.example.com/version", "version_field": "build.version" }
+}
+```
+
+- `version_url`: a URL that returns the version. Omit it to read the version from the monitor's own `target` response.
+- `version_field`: a dotted path into a JSON response, such as `version` or `build.version`; strings and numbers are accepted. Omit it and the first line of the response body is used as plain text.
+- Tracking is on when either is set. A version must be at most 64 characters of letters, digits and `. _ - + ~ : / @ # ( ) [ ]` or spaces; anything else (HTML, markup, mentions) is ignored, and so is an HTML response. The version endpoint is never redirected, and it only gets whatever time is left in the check's `timeout_s`.
+- A changed version is recorded once it has been seen on two consecutive checks.
+- A version endpoint that is slow, returns an error or has no version never fails the monitor; the last known version stays on show. Turn on debug logging to see why a version is being ignored.
+- Removing `version_url`/`version_field` from the config removes the version from the dashboard.
+- The dashboard shows the current version on the card and lists recent changes under **Version changes**. The first version seen is recorded without an alert. With `"notify_version_change": true`, later changes are sent to the monitor's channels.
+- The dashboard is public, so a version is visible to anyone who can open it. The API never exposes `version_url` or any other `config`.
 
 ### channels.json
 
@@ -191,6 +215,7 @@ The dashboard at `/` is a single page that refreshes itself every 10 seconds. It
 - **Hero banner:** "All N services are up", or which services are down and for how long, with the last error.
 - **Service cards:** one bar per minute for the last hour (30 bars on small screens), green for up and coral for down, with 24h / 7d / 30d uptime, the latest latency and the check interval. Down services get a coral outline.
 - **Incidents:** a log of recent incidents with start time, duration and reason. An open incident is highlighted with an `Open` tag.
+- **Version changes:** for monitors that [track a version](#tracking-a-services-version), the current version shows on the card and recent changes are listed.
 - **Footer:** which config files and alert channels are active.
 
 A monitor shows as `pending` until it has its first result and `paused` when `enabled` is `false`.
@@ -202,6 +227,7 @@ A monitor shows as `pending` until it has its first result and `paused` when `en
 3. Further failures during the same outage do not alert again.
 4. The first successful check **closes the incident** and sends one RECOVERED alert with the downtime.
 5. A blip shorter than `retries` consecutive failures never alerts and never opens an incident.
+6. If a monitor has `notify_version_change` set, a changed version sends one DEPLOY alert (`1.4.1 → 1.4.2`). A new version must be seen on two checks in a row first, so a rolling deploy doesn't flip-flop. Version alerts never open an incident.
 
 Alert delivery has a 30 second timeout per channel, and one failing channel never blocks the others. Discord messages are sent with mentions disabled, so error text can't ping `@everyone`. If Uptimer restarts during an outage it picks the open incident back up and does not alert again.
 
@@ -268,7 +294,7 @@ Only run a single instance against a database file.
 
 ## Security notes
 
-- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, redacted targets and error text. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
+- The dashboard and API are **public and read-only by design**. Anything on them is visible to anyone who can reach the URL, including monitor names, kinds, intervals, error text and versions. Everything else in `monitors.json` (`config`, `channels`, `retries`, `slug` and so on) stays in the backend: the API only sends an explicit list of fields. HTTP targets are reduced to scheme and host, so paths, query strings and credentials are never shown; `host:port` targets for TCP, ICMP and gRPC are shown as written. If that isn't acceptable, put it behind Cloudflare Access, a VPN or a reverse-proxy login.
 - Only monitors with `"public": true` appear in badges.
 - Responses carry a strict Content-Security-Policy and other hardening headers. Remote error text is sanitised before it is stored or sent in an alert.
 - `channels.json` is the only place secrets live. Keep it out of git and images.
