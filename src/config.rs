@@ -38,6 +38,8 @@ struct MonitorCfg {
     public: Option<bool>,
     /// URL id for badges; defaults to the slugified name.
     slug: Option<String>,
+    /// Alert the monitor's channels when the reported version changes (needs version tracking in `config`).
+    notify_version_change: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +76,8 @@ pub struct MonitorSpec {
     pub public: bool,
     /// Badge URL id. `Some` only when `public`.
     pub slug: Option<String>,
+    /// Send an alert when the tracked version changes.
+    pub notify_version_change: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -258,7 +262,7 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
             if let Err(e) = check_http_url(&target) {
                 errs.push(format!("{ctx}: target: {e}"));
             }
-            check_config(&config, ctx, &["method", "expected_status", "keyword"], errs);
+            check_config(&config, ctx, &["method", "expected_status", "keyword", "version_url", "version_field"], errs);
             if let Some(v) = config.get("method") {
                 match v.as_str() {
                     Some(s) if reqwest::Method::from_bytes(s.to_uppercase().as_bytes()).is_ok() => {}
@@ -274,6 +278,25 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
             }
             if config.get("keyword").is_some_and(|v| !v.is_string()) {
                 errs.push(format!("{ctx}: config.keyword: must be a string"));
+            }
+            match config.get("version_url").map(|v| v.as_str()) {
+                None => {}
+                Some(Some(u)) => {
+                    if let Err(e) = check_http_url(u) {
+                        errs.push(format!("{ctx}: config.version_url: {e}"));
+                    }
+                }
+                Some(None) => errs.push(format!("{ctx}: config.version_url: must be a string URL")),
+            }
+            if let Some(v) = config.get("version_field") {
+                let ok = v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 100
+                        && s.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+                });
+                if !ok {
+                    errs.push(format!("{ctx}: config.version_field: must be a dotted path like \"version\" or \"build.version\", got {v}"));
+                }
             }
         }
         "tcp" => {
@@ -303,6 +326,10 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
         }
         other => errs.push(format!("{ctx}: kind: '{other}' is not one of http, tcp, icmp, grpc")),
     }
+    let tracks_version = m.kind == "http" && (config.contains_key("version_url") || config.contains_key("version_field"));
+    if m.notify_version_change.unwrap_or(false) && !tracks_version {
+        errs.push(format!("{ctx}: notify_version_change: needs config.version_url or config.version_field on an http monitor"));
+    }
 
     MonitorSpec {
         name,
@@ -316,6 +343,7 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
         config: Value::Object(config),
         public: m.public.unwrap_or(false),
         slug: None,
+        notify_version_change: m.notify_version_change.unwrap_or(false),
     }
 }
 
@@ -603,5 +631,24 @@ mod tests {
     fn private_monitors_may_share_a_slugified_name() {
         // Only public monitors need unique slugs: "A b" and "a-b" are fine while neither is public.
         assert_eq!(ok_monitors(r#"{"monitors":[{"name":"A b","kind":"tcp","target":"h:1"},{"name":"a-b","kind":"tcp","target":"h:2"}]}"#).len(), 2);
+    }
+
+    #[test]
+    fn version_tracking_options_are_validated() {
+        let m = ok_monitors(r#"{"monitors":[
+            {"name":"a","kind":"http","target":"https://a.example","notify_version_change":true,
+             "config":{"version_url":"https://a.example/version","version_field":"build.version"}},
+            {"name":"b","kind":"http","target":"https://b.example","config":{"version_field":"version"}}]}"#);
+        assert!(m[0].notify_version_change && !m[1].notify_version_change);
+        let e = errs_of(r#"{"monitors":[
+            {"name":"a","kind":"http","target":"https://a.example","config":{"version_url":"nope"}},
+            {"name":"b","kind":"http","target":"https://b.example","config":{"version_field":"a..b"}},
+            {"name":"c","kind":"http","target":"https://c.example","config":{"version_field":5}},
+            {"name":"d","kind":"http","target":"https://d.example","notify_version_change":true},
+            {"name":"e","kind":"tcp","target":"h:1","config":{"version_field":"v"}}]}"#, None).join("\n");
+        assert!(e.contains("config.version_url"), "{e}");
+        assert_eq!(e.matches("config.version_field: must be a dotted path").count(), 2, "{e}");
+        assert!(e.contains("'d'") && e.contains("notify_version_change: needs"), "{e}");
+        assert!(e.contains("config.version_field: unknown option"), "{e}");
     }
 }

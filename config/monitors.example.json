@@ -10,7 +10,14 @@
       "channels": ["discord-main"],
       "public": true,
       "slug": "website",
-      "config": { "method": "GET", "expected_status": "200-399", "keyword": "Example Domain" }
+      "notify_version_change": true,
+      "config": {
+        "method": "GET",
+        "expected_status": "200-399",
+        "keyword": "Example Domain",
+        "version_url": "https://example.com/version",
+        "version_field": "version"
+      }
     },
     { "name": "Postgres", "kind": "tcp", "target": "db.internal:5432" },
     { "name": "NAS", "kind": "icmp", "target": "192.168.1.10", "channels": ["discord-main", "email-me"] },

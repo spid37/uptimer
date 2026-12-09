@@ -38,6 +38,8 @@ pub struct Monitor {
     /// Badges may show this monitor (opt-in).
     pub public: bool,
     pub slug: Option<String>,
+    /// Alert channels when the tracked version changes.
+    pub notify_version_change: bool,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -59,6 +61,17 @@ pub struct IncidentView {
     pub reason: Option<String>,
 }
 
+/// One recorded version change, shown on the dashboard.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct VersionChange {
+    pub monitor_id: i64,
+    pub monitor_name: String,
+    /// The version before this change; `None` for the first version ever seen.
+    pub from_version: Option<String>,
+    pub version: String,
+    pub seen_at: i64,
+}
+
 /// A notification channel. The target holds secrets (webhook URL, address), so it can never be serialized.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Channel {
@@ -77,7 +90,7 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
-const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug";
+const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncReport {
@@ -103,7 +116,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
         let config = sqlx::types::Json(m.config.clone());
         if let Some((id, _, _)) = existing.iter().find(|(_, name, _)| *name == m.name) {
             sqlx::query(
-                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,archived=0 WHERE id=?",
+                "UPDATE monitors SET kind=?,target=?,interval_s=?,timeout_s=?,retries=?,config=?,enabled=?,channels=?,public=?,slug=?,notify_version_change=?,archived=0 WHERE id=?",
             )
             .bind(&m.kind)
             .bind(&m.target)
@@ -115,6 +128,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(channels)
             .bind(m.public)
             .bind(&m.slug)
+            .bind(m.notify_version_change)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -129,7 +143,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             report.updated += 1;
         } else {
             sqlx::query(
-                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO monitors(name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )
             .bind(&m.name)
             .bind(&m.kind)
@@ -142,6 +156,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
             .bind(channels)
             .bind(m.public)
             .bind(&m.slug)
+            .bind(m.notify_version_change)
             .bind(ts)
             .execute(&mut *tx)
             .await?;
@@ -283,7 +298,50 @@ pub async fn list_channels(pool: &SqlitePool) -> sqlx::Result<Vec<Channel>> {
     sqlx::query_as("SELECT name,kind,target,enabled FROM channels ORDER BY id").fetch_all(pool).await
 }
 
+/// The version a monitor last reported, and when it first reported it.
+pub async fn latest_version(pool: &SqlitePool, monitor_id: i64) -> sqlx::Result<Option<(String, i64)>> {
+    sqlx::query_as("SELECT version,seen_at FROM version_changes WHERE monitor_id=? ORDER BY id DESC LIMIT 1")
+        .bind(monitor_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Record `version` if it differs from the last one. Returns `Some(previous)` when it changed
+/// (`previous` is `None` the first time a version is seen) and `None` when nothing changed.
+pub async fn record_version(pool: &SqlitePool, monitor_id: i64, version: &str) -> sqlx::Result<Option<Option<String>>> {
+    let prev = latest_version(pool, monitor_id).await?.map(|(v, _)| v);
+    if prev.as_deref() == Some(version) {
+        return Ok(None);
+    }
+    sqlx::query("INSERT INTO version_changes(monitor_id,version,seen_at) VALUES(?,?,?)")
+        .bind(monitor_id)
+        .bind(version)
+        .bind(now())
+        .execute(pool)
+        .await?;
+    Ok(Some(prev))
+}
+
+pub async fn list_version_changes(pool: &SqlitePool, limit: i64) -> sqlx::Result<Vec<VersionChange>> {
+    sqlx::query_as(
+        "SELECT v.monitor_id,m.name AS monitor_name, \
+                (SELECT p.version FROM version_changes p WHERE p.monitor_id=v.monitor_id AND p.id<v.id ORDER BY p.id DESC LIMIT 1) AS from_version, \
+                v.version,v.seen_at \
+         FROM version_changes v JOIN monitors m ON m.id=v.monitor_id WHERE m.archived=0 ORDER BY v.id DESC LIMIT ?",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn prune_checks(pool: &SqlitePool, older_than: i64) -> sqlx::Result<u64> {
+    // Old version history ages out too, but each monitor keeps its current version (and when it appeared).
+    sqlx::query(
+        "DELETE FROM version_changes WHERE seen_at<? AND id NOT IN (SELECT MAX(id) FROM version_changes GROUP BY monitor_id)",
+    )
+    .bind(older_than)
+    .execute(pool)
+    .await?;
     Ok(sqlx::query("DELETE FROM checks WHERE ts<?").bind(older_than).execute(pool).await?.rows_affected())
 }
 
@@ -295,7 +353,7 @@ mod tests {
     pub fn spec(name: &str, target: &str) -> MonitorSpec {
         MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
-            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None,
+            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false,
         }
     }
 
@@ -438,5 +496,27 @@ mod tests {
         sync_config(&p, &cfg(vec![a, b], vec![])).await.unwrap();
         assert!(get_public_by_slug(&p, "two").await.unwrap().is_none());
         assert!(get_public_by_slug(&p, "nope").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn versions_are_recorded_only_on_change_and_survive_pruning() {
+        let p = pool("versions").await;
+        sync_config(&p, &cfg(vec![spec("a", "h:1")], vec![])).await.unwrap();
+        let id = list_monitors(&p).await.unwrap()[0].id;
+
+        assert!(latest_version(&p, id).await.unwrap().is_none());
+        assert_eq!(record_version(&p, id, "1.0").await.unwrap(), Some(None), "first sighting");
+        assert_eq!(record_version(&p, id, "1.0").await.unwrap(), None, "unchanged");
+        assert_eq!(record_version(&p, id, "1.1").await.unwrap(), Some(Some("1.0".into())));
+        assert_eq!(latest_version(&p, id).await.unwrap().unwrap().0, "1.1");
+
+        let list = list_version_changes(&p, 10).await.unwrap();
+        assert_eq!((list[0].from_version.as_deref(), list[0].version.as_str()), (Some("1.0"), "1.1"));
+        assert_eq!((list[1].from_version.as_deref(), list[1].version.as_str()), (None, "1.0"));
+
+        // Everything is "old", but the current version is kept so the dashboard still knows it.
+        prune_checks(&p, now() + 10).await.unwrap();
+        assert_eq!(list_version_changes(&p, 10).await.unwrap().len(), 1);
+        assert_eq!(latest_version(&p, id).await.unwrap().unwrap().0, "1.1");
     }
 }

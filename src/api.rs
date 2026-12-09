@@ -43,6 +43,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/monitors/{id}", get(get_monitor))
         .route("/monitors/{id}/checks", get(checks))
         .route("/incidents", get(incidents))
+        .route("/version-changes", get(version_changes))
         .route("/channels", get(list_channels))
         .fallback(|| async { not_found() });
 
@@ -89,6 +90,12 @@ fn redact_target(target: &str) -> String {
 
 fn public(mut m: Monitor) -> Monitor {
     m.target = redact_target(&m.target);
+    // The version URL can carry a token just like the target, and `config` is serialised on the public API.
+    if let Some(u) = m.config.get_mut("version_url")
+        && let Some(raw) = u.as_str()
+    {
+        *u = serde_json::Value::String(redact_target(raw));
+    }
     m
 }
 
@@ -118,6 +125,9 @@ struct MonitorStatus {
     uptime_30d: Option<f64>,
     open_incident: Option<Incident>,
     recent: Vec<CheckRow>,
+    /// Latest version reported by the service, and when it was first seen (version tracking only).
+    version: Option<String>,
+    version_since: Option<i64>,
 }
 
 async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
@@ -128,7 +138,13 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let open_incident = db::open_incident(&st.pool, m.id).await?;
         let last = recent.last().cloned();
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
+        let (version, version_since) = match db::latest_version(&st.pool, m.id).await? {
+            Some((v, at)) => (Some(v), Some(at)),
+            None => (None, None),
+        };
         out.push(MonitorStatus {
+            version,
+            version_since,
             status,
             last_checked: last.as_ref().map(|c| c.ts),
             last_latency_ms: last.as_ref().and_then(|c| c.latency_ms),
@@ -170,6 +186,10 @@ struct LimitQuery {
 
 async fn incidents(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::IncidentView>>> {
     Ok(Json(db::list_incidents(&st.pool, q.limit.unwrap_or(50).clamp(1, 500)).await?))
+}
+
+async fn version_changes(State(st): S, Query(q): Query<LimitQuery>) -> ApiResult<Json<Vec<db::VersionChange>>> {
+    Ok(Json(db::list_version_changes(&st.pool, q.limit.unwrap_or(20).clamp(1, 200)).await?))
 }
 
 /// Names and kinds only: `Channel` never serializes its target (webhook URL / address).
@@ -333,7 +353,7 @@ mod tests {
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
             name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({}), public, slug: slug.map(String::from),
+            enabled: true, channels: None, config: serde_json::json!({}), public, slug: slug.map(String::from), notify_version_change: false,
         };
         let cfg = Config {
             monitors: vec![
@@ -352,5 +372,18 @@ mod tests {
         let base = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, router(st)).await.unwrap() });
         base
+    }
+
+    #[test]
+    fn public_monitor_view_redacts_version_url_credentials() {
+        let m = Monitor {
+            id: 1, name: "x".into(), kind: "http".into(), target: "https://x.example".into(), interval_s: 60,
+            timeout_s: 10, retries: 2, enabled: true, channels: None, public: false, slug: None,
+            notify_version_change: false,
+            config: serde_json::json!({"version_url": "https://u:p@x.example/v?token=SECRET", "version_field": "version"}),
+        };
+        let out = serde_json::to_string(&public(m)).unwrap();
+        assert!(!out.contains("SECRET") && !out.contains("u:p"), "{out}");
+        assert!(out.contains("https://x.example/v"), "{out}");
     }
 }

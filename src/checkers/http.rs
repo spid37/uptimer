@@ -2,7 +2,7 @@ use super::CheckResult;
 use crate::db::Monitor;
 use std::time::{Duration, Instant};
 
-/// config: { "method": "GET", "expected_status": "200-399", "keyword": "ok" }
+/// config: { "method": "GET", "expected_status": "200-399", "keyword": "ok", "version_url": "https://x/version", "version_field": "build.version" }
 pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> CheckResult {
     let method = m.config.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
     let method = match reqwest::Method::from_bytes(method.to_uppercase().as_bytes()) {
@@ -12,8 +12,13 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
     let expected = m.config.get("expected_status").and_then(|v| v.as_str()).unwrap_or("200-399");
     let keyword = m.config.get("keyword").and_then(|v| v.as_str()).filter(|k| !k.is_empty());
 
+    let version_url = m.config.get("version_url").and_then(|v| v.as_str());
+    let version_field = m.config.get("version_field").and_then(|v| v.as_str());
+    // With no version_url the version comes from the main response, so its body must be read in full.
+    let version_from_main = version_url.is_none() && version_field.is_some();
+
     let start = Instant::now();
-    let resp = match client.request(method, &m.target).timeout(timeout).send().await {
+    let mut resp = match client.request(method, &m.target).timeout(timeout).send().await {
         Ok(r) => r,
         Err(e) => return CheckResult::down(describe(e)),
     };
@@ -21,27 +26,85 @@ pub async fn check(client: &reqwest::Client, m: &Monitor, timeout: Duration) -> 
     if !status_matches(expected, status) {
         return CheckResult::down(format!("unexpected status {status} (expected {expected})"));
     }
-    if let Some(kw) = keyword {
-        // Read at most 1 MiB: a misbehaving endpoint must not be able to exhaust memory.
-        let mut resp = resp;
-        let mut body = Vec::new();
-        loop {
-            match resp.chunk().await {
-                Ok(Some(c)) => {
-                    body.extend_from_slice(&c);
-                    if body.len() >= 1 << 20 || String::from_utf8_lossy(&body).contains(kw) {
-                        break;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => return CheckResult::down(format!("reading body failed: {}", e.without_url())),
-            }
+    let mut main_body = Vec::new();
+    if keyword.is_some() || version_from_main {
+        // Early exit on the keyword is only allowed when nothing else needs the whole body.
+        let stop_on = if version_from_main { None } else { keyword };
+        match read_body(&mut resp, MAX_BODY, stop_on).await {
+            Ok(b) => main_body = b,
+            Err(e) if keyword.is_some() => return CheckResult::down(format!("reading body failed: {}", e.without_url())),
+            Err(_) => {} // only the version was wanted: a body hiccup must not fail the check
         }
-        if !String::from_utf8_lossy(&body).contains(kw) {
+        if let Some(kw) = keyword
+            && !String::from_utf8_lossy(&main_body).contains(kw)
+        {
             return CheckResult::down(format!("keyword '{kw}' not found in response"));
         }
     }
-    CheckResult::up(start)
+    let mut result = CheckResult::up(start);
+    if let Some(url) = version_url {
+        result.version = fetch_version(client, url, version_field, timeout).await;
+    } else if version_from_main {
+        result.version = extract_version(&main_body, version_field);
+    }
+    result
+}
+
+const MAX_BODY: usize = 1 << 20;
+const MAX_VERSION_BODY: usize = 64 << 10;
+const MAX_VERSION_LEN: usize = 64;
+
+/// Read at most `limit` bytes (a misbehaving endpoint must not be able to exhaust memory), stopping early once
+/// `stop_on` has been seen.
+async fn read_body(resp: &mut reqwest::Response, limit: usize, stop_on: Option<&str>) -> Result<Vec<u8>, reqwest::Error> {
+    let mut body = Vec::new();
+    while let Some(c) = resp.chunk().await? {
+        body.extend_from_slice(&c);
+        if body.len() >= limit || stop_on.is_some_and(|kw| String::from_utf8_lossy(&body).contains(kw)) {
+            break;
+        }
+    }
+    Ok(body)
+}
+
+/// GET the version endpoint. Purely informational: any failure yields `None` and never affects the check.
+async fn fetch_version(client: &reqwest::Client, url: &str, field: Option<&str>, timeout: Duration) -> Option<String> {
+    let mut resp = client.get(url).timeout(timeout).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = read_body(&mut resp, MAX_VERSION_BODY, None).await.ok()?;
+    extract_version(&body, field)
+}
+
+/// Pull a version string out of a response body: the JSON value at the dotted `field` path, or (no field) the
+/// first line of the text. The value comes from a remote service and is shown publicly, so it is cleaned and bounded.
+fn extract_version(body: &[u8], field: Option<&str>) -> Option<String> {
+    let raw = match field {
+        Some(path) => {
+            let mut v = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+            for part in path.split('.') {
+                v = match v {
+                    serde_json::Value::Object(mut o) => o.remove(part)?,
+                    serde_json::Value::Array(mut a) => {
+                        let i: usize = part.parse().ok()?;
+                        if i >= a.len() { return None; }
+                        a.swap_remove(i)
+                    }
+                    _ => return None,
+                };
+            }
+            match v {
+                serde_json::Value::String(s) => s,
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => return None,
+            }
+        }
+        None => String::from_utf8_lossy(body).lines().next().unwrap_or("").to_string(),
+    };
+    let clean = super::sanitize(raw.trim());
+    let clean: String = clean.trim().chars().take(MAX_VERSION_LEN).collect();
+    (!clean.is_empty()).then_some(clean)
 }
 
 /// Render the error with its full cause chain; reqwest's top-level message
@@ -114,5 +177,79 @@ mod error_tests {
         let err = reqwest::Client::new().get("s3r.dev").send().await.unwrap_err();
         let msg = super::describe(err);
         assert!(msg.contains("relative URL without a base"), "got: {msg}");
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::extract_version;
+    use crate::{checkers, db::Monitor};
+    use axum::{Router, http::StatusCode, routing::get};
+
+    #[test]
+    fn extracts_json_paths_and_plain_text() {
+        let j = br#"{"version":"1.4.2","build":{"version":7,"tags":["a","b"]},"obj":{},"empty":""}"#;
+        assert_eq!(extract_version(j, Some("version")).as_deref(), Some("1.4.2"));
+        assert_eq!(extract_version(j, Some("build.version")).as_deref(), Some("7"));
+        assert_eq!(extract_version(j, Some("build.tags.1")).as_deref(), Some("b"));
+        for bad in ["missing", "obj", "empty", "build.tags.9", "version.deeper"] {
+            assert_eq!(extract_version(j, Some(bad)), None, "{bad}");
+        }
+        assert_eq!(extract_version(b"not json", Some("version")), None);
+        assert_eq!(extract_version(b"  v2.0.1 \nignored", None).as_deref(), Some("v2.0.1"));
+        assert_eq!(extract_version(b"  \n", None), None);
+    }
+
+    #[test]
+    fn version_is_cleaned_and_bounded() {
+        let long = format!(r#"{{"v":"{}"}}"#, "x".repeat(500));
+        assert_eq!(extract_version(long.as_bytes(), Some("v")).unwrap().chars().count(), 64);
+        assert_eq!(extract_version(br#"{"v":"1.0\u001b[31m"}"#, Some("v")).as_deref(), Some("1.0 [31m"));
+    }
+
+    async fn serve() -> String {
+        let app = Router::new()
+            .route("/", get(|| async { r#"{"app":"up","version":"3.1.0"}"# }))
+            .route("/v", get(|| async { r#"{"version":"9.9.9"}"# }))
+            .route("/broken", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        base
+    }
+
+    fn mon(target: String, config: serde_json::Value) -> Monitor {
+        Monitor {
+            id: 1, name: "x".into(), kind: "http".into(), target, interval_s: 60, timeout_s: 2, retries: 1, config,
+            enabled: true, channels: None, public: false, slug: None, notify_version_change: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn version_comes_from_the_endpoint_or_the_main_response_and_never_fails_the_check() {
+        let base = serve().await;
+        let c = reqwest::Client::new();
+
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/v"), "version_field": "version"}))).await;
+        assert!(r.ok);
+        assert_eq!(r.version.as_deref(), Some("9.9.9"));
+
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_field": "version", "keyword": "up"}))).await;
+        assert!(r.ok);
+        assert_eq!(r.version.as_deref(), Some("3.1.0"));
+
+        // A broken version endpoint leaves the monitor up, just without a version.
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/broken")}))).await;
+        assert!(r.ok && r.version.is_none(), "{r:?}");
+
+        // Not configured: no version, no extra work.
+        let r = checkers::run(&c, &mon(base, serde_json::json!({}))).await;
+        assert!(r.ok && r.version.is_none());
+    }
+
+    #[tokio::test]
+    async fn down_checks_carry_no_version() {
+        let r = checkers::run(&reqwest::Client::new(), &mon("http://127.0.0.1:1".into(), serde_json::json!({"version_field": "v"}))).await;
+        assert!(!r.ok && r.version.is_none());
     }
 }
