@@ -1,10 +1,8 @@
 # Uptimer brand
 
-The mascot is a chunky rounded arrow with a navy outline. **Up** and **recovered** are mint and point up. **Down** is coral, points down, and has coral arms. The wordmark is the lowercase **uptimer** traced from `source/logo-primary.jpg`: lighter monoline rounded strokes, with a mint dot on the i. It is not set in a font file.
+The mascot is a chunky rounded arrow with a navy outline. **Up** and **recovered** are mint and point up. **Down** is coral, points down, and has coral arms. The wordmark is the lowercase **uptimer**, traced as outlines: lighter monoline rounded strokes, with a mint dot on the i. It is not set in a font file.
 
 SVGs are self-contained outlines (nothing to install, nothing loaded from the network). PNGs are rasterised from those SVGs.
-
-The closest real faces, compared by setting “uptimer” and looking at **t**, **m**, **e**, **r**, and the stroke, are **Quicksand Bold** and **Varela Round**. Quicksand Bold matches the monoline construction best: even stroke, a t with a curved tail, twin arches on the m, and a simple r. Its e is a little more closed than the trace, and the stroke is a touch lighter. Varela Round is the same kind of single-weight rounded sans, also monoline, with a shorter t and a slightly lighter stroke. Neither is a substitute for the traced mark. Nunito Bold can overlap the silhouette because the weight is similar, but the stroke swells at the joins, so it is not this wordmark.
 
 ## Palette
 
@@ -49,7 +47,7 @@ Both ship as SVG and as PNG at 1× and 2×.
 
 ### Dark backgrounds
 
-Use the `-sticker` cut of a mascot (`mascot-up-sticker`, `mascot-down-sticker`, `mascot-recovered-sticker`, `mascot-hero-sticker`). Each one has a white edge so the navy outline does not disappear into a dark page. The status mockups use these on the dark theme.
+Use the `-sticker` cut of a mascot (`mascot-up-sticker`, `mascot-down-sticker`, `mascot-recovered-sticker`, `mascot-hero-sticker`). Each one has a white edge so the navy outline does not disappear into a dark page. The dashboard uses these on the dark theme.
 
 ## Gallery
 
@@ -82,9 +80,3 @@ The white wordmark is transparent, so it disappears on a white page. It is the w
 ### App icons
 
 <img alt="Navy app icon" src="png/app-icon-navy.png" width="180"> <img alt="Mint app icon" src="png/app-icon-mint.png" width="180">
-
-## Source and mockups
-
-`source/` holds the generated JPGs these vectors were traced from (`logo-primary.jpg`, `mascot-states.jpg`, `mascot-down-v2.jpg`, `brand-sheet.jpg`). The down mascot is the downward pose in `mascot-down-v2.jpg`.
-
-Status-page mockups, desktop and mobile, light and dark, are in [`docs/mockups/`](../docs/mockups/). `docs/mockups/src/build.py` writes the HTML and `render.py` screenshots it with Chrome (`CHROME_PATH`, or `google-chrome` / `chromium` on `PATH`).
