@@ -9,7 +9,15 @@ mod state;
 
 use config::SmtpCfg;
 use state::AppState;
-use std::{collections::HashMap, env, path::{Path, PathBuf}, process::exit, sync::Arc, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    path::{Path, PathBuf},
+    process::exit,
+    sync::Arc,
+    sync::Mutex,
+    time::Duration,
+};
 
 /// Fallback SMTP settings from the environment when channels.json has no "smtp" block.
 fn env_smtp() -> Option<SmtpCfg> {
@@ -72,9 +80,7 @@ fn healthcheck() -> bool {
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let dir_arg = args.iter().position(|a| a == "--dir").and_then(|i| args.get(i + 1));
-    let dir = PathBuf::from(
-        dir_arg.cloned().or_else(|| env::var("UPTIMER_CONFIG_DIR").ok()).unwrap_or_else(|| "config".into()),
-    );
+    let dir = PathBuf::from(dir_arg.cloned().or_else(|| env::var("UPTIMER_CONFIG_DIR").ok()).unwrap_or_else(|| "config".into()));
 
     // `uptimer healthcheck`: for the container HEALTHCHECK (the slim image has no curl). Exit 0 if /healthz answers 200.
     if args.first().map(String::as_str) == Some("healthcheck") {
@@ -143,8 +149,6 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
-    axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(listener, api::router(state)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
 }

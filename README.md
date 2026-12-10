@@ -311,8 +311,8 @@ cargo deny check           # licences, advisories, sources (needs cargo-deny)
 cargo audit                # needs cargo-audit
 ```
 
-The dashboard is a single file, `web/index.html`, embedded into the binary at build time. Assets (mascots, wordmark, self-hosted fonts) are in `web/assets/`, and the design source is in `brand/` and `docs/mockups/`.
+The dashboard is a single file, `web/index.html`, embedded into the binary at build time. Assets (mascots, wordmark, self-hosted fonts) are in `web/assets/`, and the brand kit is in `brand/`.
 
 ## Licence
 
-The source code is released under the [MIT licence](LICENSE). The Uptimer name and brand assets (the mascot, wordmark and icons in `brand/`, `web/assets/` and `docs/mockups/`) are **not** covered by it and remain all rights reserved; see [brand/LICENSE.md](brand/LICENSE.md). If you fork the project, please swap in your own branding. The screenshots in `docs/screenshots/` contain the brand assets and are covered by the same notice.
+The source code is released under the [MIT licence](LICENSE). The Uptimer name and brand assets (the mascot, wordmark and icons in `brand/`, `web/assets/`, images only) are **not** covered by it and remain all rights reserved; see [brand/LICENSE.md](brand/LICENSE.md). The self-hosted fonts (Inter, JetBrains Mono, Nunito) are third-party and used under the SIL Open Font License; see [web/assets/fonts/LICENSE.md](web/assets/fonts/LICENSE.md). If you fork the project, please swap in your own branding. The screenshots in `docs/screenshots/` contain the brand assets and are covered by the same notice.

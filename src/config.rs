@@ -179,7 +179,10 @@ pub fn parse(monitors_json: &str, channels_json: Option<&str>, env_smtp: Option<
         if let Some(list) = &m.channels {
             for ch in list {
                 if !channel_names.contains(ch.trim()) {
-                    errs.push(format!("{ctx}: channels: unknown channel '{ch}' (defined in {CHANNELS_FILE}: {})", names_list(&channel_names)));
+                    errs.push(format!(
+                        "{ctx}: channels: unknown channel '{ch}' (defined in {CHANNELS_FILE}: {})",
+                        names_list(&channel_names)
+                    ));
                 }
             }
         }
@@ -200,11 +203,7 @@ pub fn parse(monitors_json: &str, channels_json: Option<&str>, env_smtp: Option<
         specs.push(spec);
     }
 
-    if errs.is_empty() {
-        Ok(Config { monitors: specs, channels: channel_specs, smtp })
-    } else {
-        Err(errs)
-    }
+    if errs.is_empty() { Ok(Config { monitors: specs, channels: channel_specs, smtp }) } else { Err(errs) }
 }
 
 fn names_list(names: &HashSet<String>) -> String {
@@ -237,7 +236,9 @@ fn validate_channel(c: &ChannelCfg, ctx: &str, have_smtp: bool, errs: &mut Vec<S
                 errs.push(format!("{ctx}: target: '{target}' is not a valid email address"));
             }
             if !have_smtp {
-                errs.push(format!("{ctx}: email channels need an \"smtp\" block in {CHANNELS_FILE} (or UPTIMER_SMTP_URL and UPTIMER_SMTP_FROM)"));
+                errs.push(format!(
+                    "{ctx}: email channels need an \"smtp\" block in {CHANNELS_FILE} (or UPTIMER_SMTP_URL and UPTIMER_SMTP_FROM)"
+                ));
             }
         }
         other => errs.push(format!("{ctx}: kind: '{other}' is not one of discord, slack, email")),
@@ -276,7 +277,9 @@ fn validate_monitor(m: &MonitorCfg, name: String, ctx: &str, errs: &mut Vec<Stri
             if let Some(v) = config.get("expected_status") {
                 match v.as_str().map(crate::checkers::parse_status_spec) {
                     Some(Ok(_)) => {}
-                    Some(Err(e)) => errs.push(format!("{ctx}: config.expected_status: {e} (use e.g. \"200\", \"200-399\" or \"200-299,401\")")),
+                    Some(Err(e)) => {
+                        errs.push(format!("{ctx}: config.expected_status: {e} (use e.g. \"200\", \"200-399\" or \"200-299,401\")"))
+                    }
                     None => errs.push(format!("{ctx}: config.expected_status: must be a string like \"200-399\", got {v}")),
                 }
             }
@@ -370,7 +373,12 @@ fn validate_slug(explicit: Option<&str>, name: &str) -> Result<String, String> {
     let slug = match explicit {
         Some(s) => {
             let s = s.trim();
-            if s.is_empty() || s.len() > 40 || !s.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-')) || s.starts_with('-') || s.ends_with('-') {
+            if s.is_empty()
+                || s.len() > 40
+                || !s.chars().all(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'))
+                || s.starts_with('-')
+                || s.ends_with('-')
+            {
                 return Err(format!("'{s}' must be 1-40 characters of a-z, 0-9 and '-' (not starting or ending with '-')"));
             }
             s.to_string()
@@ -451,10 +459,12 @@ mod tests {
 
     #[test]
     fn valid_config_applies_defaults() {
-        let m = mons(r#"{"name":"Web","kind":"http","target":"https://example.com"},
+        let m = mons(
+            r#"{"name":"Web","kind":"http","target":"https://example.com"},
                         {"name":"DB","kind":"tcp","target":"db.internal:5432","interval_s":30,"retries":3},
                         {"name":"NAS","kind":"icmp","target":"192.168.1.10"},
-                        {"name":"API","kind":"grpc","target":"api.internal:50051","config":{"service":"x","tls":true}}"#);
+                        {"name":"API","kind":"grpc","target":"api.internal:50051","config":{"service":"x","tls":true}}"#,
+        );
         let c = parse(&m, None, None).unwrap();
         assert_eq!(c.monitors.len(), 4);
         let web = &c.monitors[0];
@@ -491,8 +501,8 @@ mod tests {
 
     #[test]
     fn http_target_needs_scheme() {
-        let e = errs_of(&mons(r#"{"name":"s3r","kind":"http","target":"s3r.dev"}"#), None);
-        assert!(has(&e, "monitors[0] 's3r'") && has(&e, "https://s3r.dev"), "{e:?}");
+        let e = errs_of(&mons(r#"{"name":"site","kind":"http","target":"example.com"}"#), None);
+        assert!(has(&e, "monitors[0] 'site'") && has(&e, "https://example.com"), "{e:?}");
     }
 
     #[test]
@@ -526,8 +536,16 @@ mod tests {
 
     #[test]
     fn config_options_validated() {
-        let e = errs_of(&mons(r#"{"name":"a","kind":"http","target":"https://x.io","config":{"method":"FETCH ME","expected_status":"2xx","keyword":5,"bogus":1}}"#), None);
-        assert!(has(&e, "config.method") && has(&e, "config.expected_status") && has(&e, "config.keyword") && has(&e, "config.bogus"), "{e:?}");
+        let e = errs_of(
+            &mons(
+                r#"{"name":"a","kind":"http","target":"https://x.io","config":{"method":"FETCH ME","expected_status":"2xx","keyword":5,"bogus":1}}"#,
+            ),
+            None,
+        );
+        assert!(
+            has(&e, "config.method") && has(&e, "config.expected_status") && has(&e, "config.keyword") && has(&e, "config.bogus"),
+            "{e:?}"
+        );
         let e = errs_of(&mons(r#"{"name":"a","kind":"grpc","target":"h:1","config":{"tls":"yes","service":1}}"#), None);
         assert!(has(&e, "config.tls") && has(&e, "config.service"), "{e:?}");
         let e = errs_of(&mons(r#"{"name":"a","kind":"tcp","target":"h:1","config":{"keyword":"x"}}"#), None);
@@ -536,7 +554,12 @@ mod tests {
 
     #[test]
     fn duplicate_and_empty_names() {
-        let e = errs_of(&mons(r#"{"name":"a","kind":"tcp","target":"h:1"},{"name":" a ","kind":"tcp","target":"h:2"},{"name":"","kind":"tcp","target":"h:3"}"#), None);
+        let e = errs_of(
+            &mons(
+                r#"{"name":"a","kind":"tcp","target":"h:1"},{"name":" a ","kind":"tcp","target":"h:2"},{"name":"","kind":"tcp","target":"h:3"}"#,
+            ),
+            None,
+        );
         assert!(has(&e, "duplicate monitor name") && has(&e, "name must not be empty"), "{e:?}");
     }
 
@@ -609,10 +632,12 @@ mod tests {
 
     #[test]
     fn badges_are_private_by_default_and_slug_is_derived_from_the_name() {
-        let m = ok_monitors(r#"{"monitors":[
+        let m = ok_monitors(
+            r#"{"monitors":[
             {"name":"Main Site","kind":"http","target":"https://a.example"},
             {"name":"My API (v2)!","kind":"http","target":"https://b.example","public":true},
-            {"name":"Pinned","kind":"http","target":"https://c.example","public":true,"slug":"custom-id"}]}"#);
+            {"name":"Pinned","kind":"http","target":"https://c.example","public":true,"slug":"custom-id"}]}"#,
+        );
         assert!(!m[0].public && m[0].slug.is_none());
         assert_eq!(m[1].slug.as_deref(), Some("my-api-v2"));
         assert_eq!(m[2].slug.as_deref(), Some("custom-id"));
@@ -620,12 +645,16 @@ mod tests {
 
     #[test]
     fn bad_and_duplicate_slugs_are_reported() {
-        let e = errs_of(r#"{"monitors":[
+        let e = errs_of(
+            r#"{"monitors":[
             {"name":"A","kind":"http","target":"https://a.example","public":true,"slug":"Bad Slug"},
             {"name":"B","kind":"http","target":"https://b.example","public":true,"slug":"same"},
             {"name":"C","kind":"http","target":"https://c.example","public":true,"slug":"same"},
             {"name":"!!!","kind":"http","target":"https://d.example","public":true},
-            {"name":"E","kind":"http","target":"https://e.example","slug":"orphan"}]}"#, None).join("\n");
+            {"name":"E","kind":"http","target":"https://e.example","slug":"orphan"}]}"#,
+            None,
+        )
+        .join("\n");
         assert!(e.contains("'Bad Slug' must be"), "{e}");
         assert!(e.contains("slug 'same' is already used by monitor 'B'"), "{e}");
         assert!(e.contains("cannot derive a slug"), "{e}");
@@ -635,22 +664,31 @@ mod tests {
     #[test]
     fn private_monitors_may_share_a_slugified_name() {
         // Only public monitors need unique slugs: "A b" and "a-b" are fine while neither is public.
-        assert_eq!(ok_monitors(r#"{"monitors":[{"name":"A b","kind":"tcp","target":"h:1"},{"name":"a-b","kind":"tcp","target":"h:2"}]}"#).len(), 2);
+        assert_eq!(
+            ok_monitors(r#"{"monitors":[{"name":"A b","kind":"tcp","target":"h:1"},{"name":"a-b","kind":"tcp","target":"h:2"}]}"#).len(),
+            2
+        );
     }
 
     #[test]
     fn version_tracking_options_are_validated() {
-        let m = ok_monitors(r#"{"monitors":[
+        let m = ok_monitors(
+            r#"{"monitors":[
             {"name":"a","kind":"http","target":"https://a.example","notify_version_change":true,
              "config":{"version_url":"https://a.example/version","version_field":"build.version"}},
-            {"name":"b","kind":"http","target":"https://b.example","config":{"version_field":"version"}}]}"#);
+            {"name":"b","kind":"http","target":"https://b.example","config":{"version_field":"version"}}]}"#,
+        );
         assert!(m[0].notify_version_change && !m[1].notify_version_change);
-        let e = errs_of(r#"{"monitors":[
+        let e = errs_of(
+            r#"{"monitors":[
             {"name":"a","kind":"http","target":"https://a.example","config":{"version_url":"nope"}},
             {"name":"b","kind":"http","target":"https://b.example","config":{"version_field":"a..b"}},
             {"name":"c","kind":"http","target":"https://c.example","config":{"version_field":5}},
             {"name":"d","kind":"http","target":"https://d.example","notify_version_change":true},
-            {"name":"e","kind":"tcp","target":"h:1","config":{"version_field":"v"}}]}"#, None).join("\n");
+            {"name":"e","kind":"tcp","target":"h:1","config":{"version_field":"v"}}]}"#,
+            None,
+        )
+        .join("\n");
         assert!(e.contains("config.version_url"), "{e}");
         assert_eq!(e.matches("config.version_field: must be a dotted path").count(), 2, "{e}");
         assert!(e.contains("'d'") && e.contains("notify_version_change: needs"), "{e}");

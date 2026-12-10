@@ -141,7 +141,13 @@ async fn summary(State(st): S) -> ApiResult<Json<Vec<MonitorStatus>>> {
         let status = monitor_state(m.enabled, open_incident.is_some(), last.is_some());
         // Only while the config still tracks a version: removing it from monitors.json removes it from the card.
         let shown = |e: String| if m.public_errors { e } else { crate::checkers::public_category(&e) };
-        let recent: Vec<CheckRow> = recent.into_iter().map(|mut c| { c.error = c.error.take().map(&shown); c }).collect();
+        let recent: Vec<CheckRow> = recent
+            .into_iter()
+            .map(|mut c| {
+                c.error = c.error.take().map(&shown);
+                c
+            })
+            .collect();
         let last = recent.last().cloned();
         let tracks = m.config.get("version_url").is_some() || m.config.get("version_field").is_some();
         let (version, version_since) = match tracks.then(|| db::latest_version(&st.pool, m.id)) {
@@ -210,8 +216,7 @@ async fn static_file(uri: Uri) -> Response {
     }
     match Assets::get(path).or_else(|| Assets::get("index.html")) {
         Some(file) => {
-            let mime = mime_guess::from_path(if Assets::get(path).is_some() { path } else { "index.html" })
-                .first_or_octet_stream();
+            let mime = mime_guess::from_path(if Assets::get(path).is_some() { path } else { "index.html" }).first_or_octet_stream();
             let mut resp = Response::new(Body::from(file.data.into_owned()));
             resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(mime.as_ref()).unwrap());
             if path.starts_with("assets/") && Assets::get(path).is_some() {
@@ -288,8 +293,8 @@ mod tests {
     #[test]
     fn redacts_credentials_and_query_from_public_targets() {
         assert_eq!(redact_target("https://user:pw@host.example:8443/hook/SECRET?token=abc#x"), "https://host.example:8443");
-        assert_eq!(redact_target("https://s3r.dev/health"), "https://s3r.dev");
-        assert_eq!(redact_target("https://s3r.dev"), "https://s3r.dev");
+        assert_eq!(redact_target("https://example.com/health"), "https://example.com");
+        assert_eq!(redact_target("https://example.com"), "https://example.com");
         assert_eq!(redact_target("db.internal:5432"), "db.internal:5432");
         assert_eq!(redact_target("192.168.1.10"), "192.168.1.10");
     }
@@ -354,7 +359,10 @@ mod tests {
         let detail = "connect failed: Connection refused (os error 111) 10.9.9.9:80";
         db::insert_check(&pool, id, false, None, Some(detail)).await.unwrap();
         db::start_incident(&pool, id, detail).await.unwrap();
-        let get = |p: &str| { let (c, u) = (c.clone(), format!("{base}{p}")); async move { c.get(u).send().await.unwrap().text().await.unwrap() } };
+        let get = |p: &str| {
+            let (c, u) = (c.clone(), format!("{base}{p}"));
+            async move { c.get(u).send().await.unwrap().text().await.unwrap() }
+        };
         for p in ["/api/summary", "/api/incidents"] {
             let body = get(p).await;
             assert!(body.contains("Connection failed") && !body.contains("10.9.9.9") && !body.contains("os error"), "{p}: {body}");
@@ -373,14 +381,30 @@ mod tests {
         db::insert_check(&pool, id, false, None, Some("boom")).await.unwrap();
         db::start_incident(&pool, id, "boom").await.unwrap();
         db::record_version(&pool, id, "9.9").await.unwrap();
-        let get = |p: String| { let c = c.clone(); async move { c.get(p).send().await.unwrap().text().await.unwrap() } };
+        let get = |p: String| {
+            let c = c.clone();
+            async move { c.get(p).send().await.unwrap().text().await.unwrap() }
+        };
         for path in ["/api/summary", "/api/incidents", "/api/version-changes"] {
             assert!(get(format!("{base}{path}")).await.contains("Secret Svc"), "{path} before");
         }
 
         // Drop it from the config: archived.
-        let keep = crate::config::MonitorSpec { name: "Public Site".into(), kind: "tcp".into(), target: "10.0.0.5:80".into(), interval_s: 60,
-            timeout_s: 10, retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: true, slug: Some("pub".into()), notify_version_change: false, public_errors: false };
+        let keep = crate::config::MonitorSpec {
+            name: "Public Site".into(),
+            kind: "tcp".into(),
+            target: "10.0.0.5:80".into(),
+            interval_s: 60,
+            timeout_s: 10,
+            retries: 2,
+            enabled: true,
+            channels: None,
+            config: serde_json::json!({}),
+            public: true,
+            slug: Some("pub".into()),
+            notify_version_change: false,
+            public_errors: false,
+        };
         db::sync_config(&pool, &Config { monitors: vec![keep], channels: vec![], smtp: None }).await.unwrap();
         for path in ["/api/incidents", "/api/version-changes", "/api/summary"] {
             let body = get(format!("{base}{path}")).await;
@@ -399,21 +423,33 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let pool = db::connect(&format!("sqlite://{}", path.display())).await.unwrap();
         let mk = |name: &str, target: &str, public: bool, slug: Option<&str>| crate::config::MonitorSpec {
-            name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10, retries: 2,
-            enabled: true, channels: None, config: serde_json::json!({"version_field": "v"}), public, slug: slug.map(String::from), notify_version_change: false, public_errors: false,
+            name: name.into(),
+            kind: "tcp".into(),
+            target: target.into(),
+            interval_s: 60,
+            timeout_s: 10,
+            retries: 2,
+            enabled: true,
+            channels: None,
+            config: serde_json::json!({"version_field": "v"}),
+            public,
+            slug: slug.map(String::from),
+            notify_version_change: false,
+            public_errors: false,
         };
         let cfg = Config {
-            monitors: vec![
-                mk("Public Site", "10.0.0.5:80", true, Some("pub")),
-                mk("Secret Svc", "secret.internal:5432", false, None),
-            ],
+            monitors: vec![mk("Public Site", "10.0.0.5:80", true, Some("pub")), mk("Secret Svc", "secret.internal:5432", false, None)],
             channels: vec![],
             smtp: None,
         };
         db::sync_config(&pool, &cfg).await.unwrap();
         let st = Arc::new(AppState {
-            pool: pool.clone(), http: reqwest::Client::new(), smtp: None, retention_days: 90,
-            tasks: Mutex::new(Default::default()), badge_cache: Default::default(),
+            pool: pool.clone(),
+            http: reqwest::Client::new(),
+            smtp: None,
+            retention_days: 90,
+            tasks: Mutex::new(Default::default()),
+            badge_cache: Default::default(),
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -424,9 +460,19 @@ mod tests {
     #[test]
     fn public_monitor_view_is_an_allowlist_with_no_config() {
         let m = Monitor {
-            id: 1, name: "x".into(), kind: "http".into(), target: "https://u:p@x.example/hook/SECRET?t=1".into(),
-            interval_s: 60, timeout_s: 10, retries: 2, enabled: true, channels: Some(vec!["ops-private".into()]),
-            public: true, slug: Some("slug-secret".into()), notify_version_change: true, public_errors: false,
+            id: 1,
+            name: "x".into(),
+            kind: "http".into(),
+            target: "https://u:p@x.example/hook/SECRET?t=1".into(),
+            interval_s: 60,
+            timeout_s: 10,
+            retries: 2,
+            enabled: true,
+            channels: Some(vec!["ops-private".into()]),
+            public: true,
+            slug: Some("slug-secret".into()),
+            notify_version_change: true,
+            public_errors: false,
             config: serde_json::json!({"keyword": "KW-SECRET", "version_url": "https://x.example/v?token=TOK", "version_field": "v"}),
         };
         let out = serde_json::to_string(&public(m)).unwrap();

@@ -18,18 +18,13 @@ fn human(secs: i64) -> String {
 
 fn render(m: &Monitor, e: &Event) -> (String, String) {
     match e {
-        Event::Down { reason } => (
-            format!("[DOWN] {}", m.name),
-            format!("🔴 {} is DOWN\n{} ({})\nReason: {}", m.name, m.target, m.kind, reason),
-        ),
-        Event::Recovered { downtime_secs } => (
-            format!("[UP] {}", m.name),
-            format!("🟢 {} is back UP after {}\n{} ({})", m.name, human(*downtime_secs), m.target, m.kind),
-        ),
-        Event::VersionChanged { from, to } => (
-            format!("[DEPLOY] {}", m.name),
-            format!("🔄 {} version changed\n{} → {}", m.name, from, to),
-        ),
+        Event::Down { reason } => {
+            (format!("[DOWN] {}", m.name), format!("🔴 {} is DOWN\n{} ({})\nReason: {}", m.name, m.target, m.kind, reason))
+        }
+        Event::Recovered { downtime_secs } => {
+            (format!("[UP] {}", m.name), format!("🟢 {} is back UP after {}\n{} ({})", m.name, human(*downtime_secs), m.target, m.kind))
+        }
+        Event::VersionChanged { from, to } => (format!("[DEPLOY] {}", m.name), format!("🔄 {} version changed\n{} → {}", m.name, from, to)),
     }
 }
 
@@ -109,7 +104,8 @@ mod tests {
         assert!(!msg.contains("SECRET-TOKEN") && !msg.contains("127.0.0.1"), "{msg}");
 
         // HTTP error status.
-        let app = axum::Router::new().route("/hooks/SECRET-TOKEN", axum::routing::post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }));
+        let app = axum::Router::new()
+            .route("/hooks/SECRET-TOKEN", axum::routing::post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hooks/SECRET-TOKEN", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });

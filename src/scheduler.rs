@@ -103,10 +103,7 @@ async fn run_monitor(state: Arc<AppState>, m: Monitor) {
     let mut tracker = Tracker { failures: if open.is_some() { m.retries.max(1) } else { 0 }, open, version, candidate: None };
 
     // Spread start-up load so every monitor doesn't fire in the same instant.
-    let jitter = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_millis() as u64 % 3000)
-        .unwrap_or(0);
+    let jitter = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis() as u64 % 3000).unwrap_or(0);
     sleep(Duration::from_millis(jitter)).await;
 
     let mut tick = interval(Duration::from_secs(m.interval_s.max(5) as u64));
@@ -146,9 +143,12 @@ mod tests {
     async fn mock_webhook() -> (String, Hits) {
         let hits: Hits = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
-            .route("/hook", post(|State(h): State<Hits>, body: String| async move {
-                h.lock().unwrap().push(body);
-            }))
+            .route(
+                "/hook",
+                post(|State(h): State<Hits>, body: String| async move {
+                    h.lock().unwrap().push(body);
+                }),
+            )
             .with_state(hits.clone());
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", l.local_addr().unwrap());
@@ -164,9 +164,19 @@ mod tests {
         let chan = |n: &str, url: String| ChannelSpec { name: n.into(), kind: "discord".into(), target: url, enabled: true };
         let cfg = Config {
             monitors: vec![MonitorSpec {
-                name: "svc".into(), kind: "tcp".into(), target: "127.0.0.1:1".into(), interval_s: 5, timeout_s: 1,
-                retries, enabled: true, channels: channels.map(|c| c.into_iter().map(String::from).collect()),
-                config: serde_json::json!({"version_field": "v"}), public: false, slug: None, notify_version_change: false, public_errors: false,
+                name: "svc".into(),
+                kind: "tcp".into(),
+                target: "127.0.0.1:1".into(),
+                interval_s: 5,
+                timeout_s: 1,
+                retries,
+                enabled: true,
+                channels: channels.map(|c| c.into_iter().map(String::from).collect()),
+                config: serde_json::json!({"version_field": "v"}),
+                public: false,
+                slug: None,
+                notify_version_change: false,
+                public_errors: false,
             }],
             channels: vec![chan("a", url_a), chan("b", url_b)],
             smtp: None,
@@ -176,7 +186,9 @@ mod tests {
         (st, m, hits_a, hits_b)
     }
 
-    fn ok() -> CheckResult { CheckResult { ok: true, latency_ms: Some(5), error: None, version: None } }
+    fn ok() -> CheckResult {
+        CheckResult { ok: true, latency_ms: Some(5), error: None, version: None }
+    }
 
     #[tokio::test]
     async fn down_then_up_makes_one_incident_and_one_alert_each() {
@@ -207,7 +219,9 @@ mod tests {
         assert!(incs[0].ended_at.is_some());
     }
 
-    fn ok_v(v: &str) -> CheckResult { CheckResult { version: Some(v.into()), ..ok() } }
+    fn ok_v(v: &str) -> CheckResult {
+        CheckResult { version: Some(v.into()), ..ok() }
+    }
 
     #[tokio::test]
     async fn version_changes_are_recorded_and_alert_only_when_opted_in() {
@@ -287,8 +301,20 @@ mod tests {
         let addr = l.local_addr().unwrap().to_string();
         let st = test_state("tcp").await;
         let mut m = Monitor {
-            id: 1, name: "x".into(), kind: "tcp".into(), target: addr, interval_s: 5, timeout_s: 1,
-            retries: 1, config: serde_json::json!({}), enabled: true, channels: None, public: false, slug: None, notify_version_change: false, public_errors: false,
+            id: 1,
+            name: "x".into(),
+            kind: "tcp".into(),
+            target: addr,
+            interval_s: 5,
+            timeout_s: 1,
+            retries: 1,
+            config: serde_json::json!({}),
+            enabled: true,
+            channels: None,
+            public: false,
+            slug: None,
+            notify_version_change: false,
+            public_errors: false,
         };
         assert!(checkers::run(&st.http, &m).await.ok);
         drop(l);

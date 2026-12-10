@@ -22,9 +22,8 @@ pub async fn check(target: &str, timeout: Duration) -> CheckResult {
         Ok(c) => c,
         Err(e) => return CheckResult::down(format!("cannot open ICMP socket (needs CAP_NET_RAW): {e}")),
     };
-    let ident = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .map(|d| (d.subsec_nanos() & 0xffff) as u16)
-        .unwrap_or(0);
+    let ident =
+        (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).map(|d| (d.subsec_nanos() & 0xffff) as u16).unwrap_or(0);
     let mut pinger = client.pinger(ip, PingIdentifier(ident)).await;
     pinger.timeout(timeout);
     let start = Instant::now();

@@ -97,14 +97,21 @@ mod sanitize_tests {
         assert_eq!(c("unexpected status 503 (expected 200-299)"), "HTTP 503");
         assert_eq!(c("check timed out"), "Timed out");
         assert_eq!(c("connect timed out"), "Timed out");
-        assert_eq!(c("connection failed: error trying to connect: tcp connect error: Connection refused (os error 111) 10.0.0.9:5432"), "Connection failed");
+        assert_eq!(
+            c("connection failed: error trying to connect: tcp connect error: Connection refused (os error 111) 10.0.0.9:5432"),
+            "Connection failed"
+        );
         assert_eq!(c("DNS lookup failed: failed to lookup address information for db.internal"), "DNS lookup failed");
         assert_eq!(c("connection failed: invalid peer certificate: UnknownIssuer"), "TLS error");
         assert_eq!(c("expected keyword not found in response"), "Expected content not found");
         assert_eq!(c("health status NOT_SERVING"), "Service not serving");
         assert_eq!(c("health RPC failed: Unknown secret-from-remote"), "Check failed");
         for leaky in ["10.0.0.9", "db.internal", "secret-from-remote", "5432"] {
-            for d in ["connection failed: refused 10.0.0.9:5432", "DNS lookup failed: db.internal", "health RPC failed: Unknown secret-from-remote"] {
+            for d in [
+                "connection failed: refused 10.0.0.9:5432",
+                "DNS lookup failed: db.internal",
+                "health RPC failed: Unknown secret-from-remote",
+            ] {
                 assert!(!c(d).contains(leaky), "{d}");
             }
         }
