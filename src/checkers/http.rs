@@ -67,10 +67,7 @@ fn same_origin(a: &str, b: &str) -> bool {
 }
 
 fn is_html(resp: &reqwest::Response) -> bool {
-    resp.headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_ascii_lowercase().contains("html"))
+    resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().contains("html"))
 }
 
 /// Client for the version endpoint: it never follows redirects, so a hostile or misconfigured endpoint can't
@@ -78,11 +75,7 @@ fn is_html(resp: &reqwest::Response) -> bool {
 fn version_client() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     C.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent("uptimer/0.1")
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_default()
+        reqwest::Client::builder().user_agent("uptimer/0.1").redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
     })
 }
 
@@ -139,7 +132,9 @@ fn extract_version(body: &[u8], field: Option<&str>) -> Option<String> {
                     serde_json::Value::Object(mut o) => o.remove(part)?,
                     serde_json::Value::Array(mut a) => {
                         let i: usize = part.parse().ok()?;
-                        if i >= a.len() { return None; }
+                        if i >= a.len() {
+                            return None;
+                        }
                         a.swap_remove(i)
                     }
                     _ => return None,
@@ -158,7 +153,8 @@ fn extract_version(body: &[u8], field: Option<&str>) -> Option<String> {
     let v = raw.trim();
     let ok = !v.is_empty()
         && v.chars().count() <= MAX_VERSION_LEN
-        && v.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~' | ':' | '/' | '@' | '#' | '(' | ')' | '[' | ']' | ' '));
+        && v.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '~' | ':' | '/' | '@' | '#' | '(' | ')' | '[' | ']' | ' '));
     ok.then(|| v.to_string())
 }
 
@@ -229,7 +225,7 @@ mod tests {
 mod error_tests {
     #[tokio::test]
     async fn builder_error_includes_cause() {
-        let err = reqwest::Client::new().get("s3r.dev").send().await.unwrap_err();
+        let err = reqwest::Client::new().get("example.com").send().await.unwrap_err();
         let msg = super::describe(err);
         assert!(msg.contains("relative URL without a base"), "got: {msg}");
     }
@@ -275,7 +271,13 @@ mod version_tests {
             .route("/v", get(|| async { r#"{"version":"9.9.9"}"# }))
             .route("/broken", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }))
             .route("/html", get(|| async { ([("content-type", "text/html")], "release") }))
-            .route("/slow", get(|| async { tokio::time::sleep(std::time::Duration::from_secs(30)).await; "1.0" }))
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    "1.0"
+                }),
+            )
             .route("/hop", get(|| async { (StatusCode::FOUND, [("location", "/v")]) }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -285,8 +287,20 @@ mod version_tests {
 
     fn mon(target: String, config: serde_json::Value) -> Monitor {
         Monitor {
-            id: 1, name: "x".into(), kind: "http".into(), target, interval_s: 60, timeout_s: 2, retries: 1, config,
-            enabled: true, channels: None, public: false, slug: None, notify_version_change: false, public_errors: false,
+            id: 1,
+            name: "x".into(),
+            kind: "http".into(),
+            target,
+            interval_s: 60,
+            timeout_s: 2,
+            retries: 1,
+            config,
+            enabled: true,
+            channels: None,
+            public: false,
+            slug: None,
+            notify_version_change: false,
+            public_errors: false,
         }
     }
 
@@ -295,7 +309,8 @@ mod version_tests {
         let base = serve().await;
         let c = reqwest::Client::new();
 
-        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/v"), "version_field": "version"}))).await;
+        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/v"), "version_field": "version"})))
+            .await;
         assert!(r.ok);
         assert_eq!(r.version.as_deref(), Some("9.9.9"));
 
@@ -308,7 +323,9 @@ mod version_tests {
         assert!(r.ok && r.version.is_none(), "{r:?}");
 
         // No redirects, and no HTML pages posing as a version.
-        let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/hop"), "version_field": "version"}))).await;
+        let r =
+            checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/hop"), "version_field": "version"})))
+                .await;
         assert!(r.ok && r.version.is_none(), "{r:?}");
         let r = checkers::run(&c, &mon(base.clone(), serde_json::json!({"version_url": format!("{base}/html")}))).await;
         assert!(r.ok && r.version.is_none(), "{r:?}");

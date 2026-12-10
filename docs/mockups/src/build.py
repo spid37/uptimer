@@ -21,7 +21,7 @@ def bars(kind):
     # 60 bars = last 60 min at 60s
     out = []
     for i in range(60):
-        if kind == "s3r":
+        if kind == "site":
             c = "none" if i < 22 else "up"
         else:
             c = "none" if i < 14 else ("down" if i >= 54 else "up")
@@ -62,8 +62,8 @@ def page(state, theme):
 <div><p class="eyebrow"><span class="dot up pulse"></span>Operational</p><h1>All 1 service is up</h1>
 <p class="sub">Everything's answering. Last check 12s ago.</p></div></section>'''
         svcs = service(
-            "s3r",
-            "https://s3r.dev",
+            "site",
+            "https://example.com",
             "up",
             [("24h", "100%", ""), ("7d", "100%", ""), ("30d", "100%", ""), ("latency", "39 ms", ""), ("every", "60s", "")],
         )
@@ -75,13 +75,13 @@ def page(state, theme):
 <p class="sub">Down since 10:42 pm, 6 min ago. Last response: HTTP 502.</p></div></section>'''
         svcs = service(
             "api",
-            "https://api.s3r.dev",
+            "https://api.example.com",
             "down",
             [("24h", "99.6%", "warn"), ("7d", "99.9%", ""), ("30d", "99.98%", ""), ("latency", "—", ""), ("every", "60s", "")],
         )
         svcs += service(
-            "s3r",
-            "https://s3r.dev",
+            "site",
+            "https://example.com",
             "up",
             [("24h", "100%", ""), ("7d", "100%", ""), ("30d", "100%", ""), ("latency", "39 ms", ""), ("every", "60s", "")],
         )

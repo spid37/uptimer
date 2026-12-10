@@ -10,7 +10,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use std::{sync::Arc, time::{Duration, Instant}};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const NAVY: &str = "#0B2150";
 const MINT: &str = "#5FE3B0";
@@ -72,13 +75,28 @@ pub fn render(label: &str, value: &str, colour: &str) -> String {
             r##"<text x="{lx}" y="14" fill="#fff" textLength="{lw}" lengthAdjust="spacingAndGlyphs">{l}</text>"##,
             r##"<text x="{vx}" y="14" fill="{navy}" font-weight="bold" textLength="{vw}" lengthAdjust="spacingAndGlyphs">{v}</text></g></svg>"##,
         ),
-        total = total, l = l, v = v, lbox = lbox, vbox = vbox, navy = NAVY, colour = colour,
-        lx = lbox as f32 / 2.0, vx = lbox as f32 + vbox as f32 / 2.0, lw = lw, vw = vw,
+        total = total,
+        l = l,
+        v = v,
+        lbox = lbox,
+        vbox = vbox,
+        navy = NAVY,
+        colour = colour,
+        lx = lbox as f32 / 2.0,
+        vx = lbox as f32 + vbox as f32 / 2.0,
+        lw = lw,
+        vw = vw,
     )
 }
 
 fn uptime_colour(pct: f64) -> &'static str {
-    if pct >= 99.5 { MINT } else if pct >= 95.0 { AMBER } else { CORAL }
+    if pct >= 99.5 {
+        MINT
+    } else if pct >= 95.0 {
+        AMBER
+    } else {
+        CORAL
+    }
 }
 
 fn pct_text(v: f64) -> String {
@@ -90,10 +108,7 @@ fn badge_response(status: StatusCode, svg: String, max_age: u32) -> Response {
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/svg+xml"));
     // Always an explicit short TTL: without one a CDN falls back to hours (it already cached our HTML once).
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_str(&format!("public, max-age={max_age}, s-maxage={max_age}")).unwrap(),
-    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_str(&format!("public, max-age={max_age}, s-maxage={max_age}")).unwrap());
     h.insert("cross-origin-resource-policy", HeaderValue::from_static("cross-origin"));
     resp
 }
@@ -107,11 +122,7 @@ pub struct BadgeQuery {
     window: Option<String>,
 }
 
-pub async fn badge(
-    State(st): State<Arc<AppState>>,
-    Path((slug, file)): Path<(String, String)>,
-    Query(q): Query<BadgeQuery>,
-) -> Response {
+pub async fn badge(State(st): State<Arc<AppState>>, Path((slug, file)): Path<(String, String)>, Query(q): Query<BadgeQuery>) -> Response {
     let kind = match file.as_str() {
         "status.svg" => "status",
         "uptime.svg" => "uptime",

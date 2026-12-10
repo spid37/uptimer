@@ -10,11 +10,7 @@ pub async fn check(m: &Monitor, timeout: Duration) -> CheckResult {
     let service = m.config.get("service").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let tls = m.config.get("tls").and_then(|v| v.as_bool()).unwrap_or(false);
 
-    let uri = if m.target.contains("://") {
-        m.target.clone()
-    } else {
-        format!("{}://{}", if tls { "https" } else { "http" }, m.target)
-    };
+    let uri = if m.target.contains("://") { m.target.clone() } else { format!("{}://{}", if tls { "https" } else { "http" }, m.target) };
     let mut endpoint = match Endpoint::from_shared(uri) {
         Ok(e) => e.connect_timeout(timeout).timeout(timeout),
         Err(e) => return CheckResult::down(format!("invalid target: {e}")),

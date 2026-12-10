@@ -40,13 +40,13 @@ fn valid_config_exits_zero() {
 fn invalid_config_exits_nonzero_and_lists_every_error() {
     let d = dir(
         "bad",
-        r#"{"monitors":[{"name":"s3r","kind":"http","target":"s3r.dev"},{"name":"db","kind":"tcp","target":"nohost"}]}"#,
+        r#"{"monitors":[{"name":"site","kind":"http","target":"example.com"},{"name":"db","kind":"tcp","target":"nohost"}]}"#,
         Some(r#"{"channels":[{"name":"x","kind":"pager","target":"1"}]}"#),
     );
     let (ok, _out, err) = validate(&d);
     assert!(!ok);
     assert!(err.contains("3 error(s)"), "{err}");
-    assert!(err.contains("monitors[0] 's3r'") && err.contains("https://s3r.dev"), "{err}");
+    assert!(err.contains("monitors[0] 'site'") && err.contains("https://example.com"), "{err}");
     assert!(err.contains("monitors[1] 'db'") && err.contains("host:port"), "{err}");
     assert!(err.contains("channels.json: channels[0] 'x'"), "{err}");
 }
@@ -63,9 +63,8 @@ fn missing_monitors_file_fails() {
 #[test]
 fn healthcheck_reflects_whether_healthz_answers() {
     use std::io::{Read, Write};
-    let run = |bind: &str| {
-        Command::new(env!("CARGO_BIN_EXE_uptimer")).arg("healthcheck").env("UPTIMER_BIND", bind).status().unwrap().success()
-    };
+    let run =
+        |bind: &str| Command::new(env!("CARGO_BIN_EXE_uptimer")).arg("healthcheck").env("UPTIMER_BIND", bind).status().unwrap().success();
     // Nothing listening: unhealthy.
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let dead = free.local_addr().unwrap().to_string();

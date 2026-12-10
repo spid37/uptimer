@@ -11,10 +11,7 @@ pub fn now() -> i64 {
 }
 
 pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
-    let opts = SqliteConnectOptions::from_str(url)?
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .foreign_keys(true);
+    let opts = SqliteConnectOptions::from_str(url)?.create_if_missing(true).journal_mode(SqliteJournalMode::Wal).foreign_keys(true);
     let pool = SqlitePoolOptions::new().max_connections(5).connect_with(opts).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
@@ -95,7 +92,8 @@ pub struct CheckRow {
     pub error: Option<String>,
 }
 
-const MONITOR_COLS: &str = "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors";
+const MONITOR_COLS: &str =
+    "id,name,kind,target,interval_s,timeout_s,retries,config,enabled,channels,public,slug,notify_version_change,public_errors";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct SyncReport {
@@ -109,8 +107,7 @@ pub struct SyncReport {
 pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncReport> {
     let mut tx = pool.begin().await?;
     let mut report = SyncReport::default();
-    let existing: Vec<(i64, String, bool)> =
-        sqlx::query_as("SELECT id,name,archived FROM monitors").fetch_all(&mut *tx).await?;
+    let existing: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id,name,archived FROM monitors").fetch_all(&mut *tx).await?;
     let ts = now();
     // Slugs are fully rewritten from the config below; clearing first lets two monitors swap slugs without
     // tripping the unique index mid-transaction.
@@ -199,9 +196,7 @@ pub async fn sync_config(pool: &SqlitePool, cfg: &Config) -> sqlx::Result<SyncRe
 
 /// Active (non-archived) monitors.
 pub async fn list_monitors(pool: &SqlitePool) -> sqlx::Result<Vec<Monitor>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name")))
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {MONITOR_COLS} FROM monitors WHERE archived=0 ORDER BY name"))).fetch_all(pool).await
 }
 
 /// Only opt-in monitors: a private monitor is indistinguishable from a missing one.
@@ -220,13 +215,7 @@ pub async fn get_monitor(pool: &SqlitePool, id: i64) -> sqlx::Result<Option<Moni
         .await
 }
 
-pub async fn insert_check(
-    pool: &SqlitePool,
-    monitor_id: i64,
-    ok: bool,
-    latency_ms: Option<i64>,
-    error: Option<&str>,
-) -> sqlx::Result<()> {
+pub async fn insert_check(pool: &SqlitePool, monitor_id: i64, ok: bool, latency_ms: Option<i64>, error: Option<&str>) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO checks(monitor_id,ts,ok,latency_ms,error) VALUES(?,?,?,?,?)")
         .bind(monitor_id)
         .bind(now())
@@ -239,24 +228,19 @@ pub async fn insert_check(
 }
 
 pub async fn recent_checks(pool: &SqlitePool, monitor_id: i64, limit: i64) -> sqlx::Result<Vec<CheckRow>> {
-    let mut rows: Vec<CheckRow> = sqlx::query_as(
-        "SELECT ts,ok,latency_ms,error FROM checks WHERE monitor_id=? ORDER BY ts DESC, id DESC LIMIT ?",
-    )
-    .bind(monitor_id)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+    let mut rows: Vec<CheckRow> =
+        sqlx::query_as("SELECT ts,ok,latency_ms,error FROM checks WHERE monitor_id=? ORDER BY ts DESC, id DESC LIMIT ?")
+            .bind(monitor_id)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?;
     rows.reverse();
     Ok(rows)
 }
 
 /// Uptime percentage over the window, or None when there are no checks yet.
 pub async fn uptime(pool: &SqlitePool, monitor_id: i64, since: i64) -> sqlx::Result<Option<f64>> {
-    sqlx::query_scalar("SELECT AVG(ok)*100.0 FROM checks WHERE monitor_id=? AND ts>=?")
-        .bind(monitor_id)
-        .bind(since)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar("SELECT AVG(ok)*100.0 FROM checks WHERE monitor_id=? AND ts>=?").bind(monitor_id).bind(since).fetch_one(pool).await
 }
 
 pub async fn open_incident(pool: &SqlitePool, monitor_id: i64) -> sqlx::Result<Option<Incident>> {
@@ -338,12 +322,10 @@ pub async fn list_version_changes(pool: &SqlitePool, limit: i64) -> sqlx::Result
 
 pub async fn prune_checks(pool: &SqlitePool, older_than: i64) -> sqlx::Result<u64> {
     // Old version history ages out too, but each monitor keeps its current version (and when it appeared).
-    sqlx::query(
-        "DELETE FROM version_changes WHERE seen_at<? AND id NOT IN (SELECT MAX(id) FROM version_changes GROUP BY monitor_id)",
-    )
-    .bind(older_than)
-    .execute(pool)
-    .await?;
+    sqlx::query("DELETE FROM version_changes WHERE seen_at<? AND id NOT IN (SELECT MAX(id) FROM version_changes GROUP BY monitor_id)")
+        .bind(older_than)
+        .execute(pool)
+        .await?;
     Ok(sqlx::query("DELETE FROM checks WHERE ts<?").bind(older_than).execute(pool).await?.rows_affected())
 }
 
@@ -354,8 +336,19 @@ mod tests {
 
     pub fn spec(name: &str, target: &str) -> MonitorSpec {
         MonitorSpec {
-            name: name.into(), kind: "tcp".into(), target: target.into(), interval_s: 60, timeout_s: 10,
-            retries: 2, enabled: true, channels: None, config: serde_json::json!({}), public: false, slug: None, notify_version_change: false, public_errors: false,
+            name: name.into(),
+            kind: "tcp".into(),
+            target: target.into(),
+            interval_s: 60,
+            timeout_s: 10,
+            retries: 2,
+            enabled: true,
+            channels: None,
+            config: serde_json::json!({}),
+            public: false,
+            slug: None,
+            notify_version_change: false,
+            public_errors: false,
         }
     }
 
@@ -430,7 +423,7 @@ mod tests {
             let legacy = SqlitePoolOptions::new().connect_with(opts).await.unwrap();
             sqlx::raw_sql(include_str!("../migrations/0001_init.sql")).execute(&legacy).await.unwrap();
             sqlx::raw_sql(
-                "INSERT INTO monitors(name,kind,target,created_at) VALUES('s3r','http','s3r.dev',1);
+                "INSERT INTO monitors(name,kind,target,created_at) VALUES('site','http','example.com',1);
                  INSERT INTO checks(monitor_id,ts,ok,error) VALUES(1,100,0,'builder error');
                  INSERT INTO incidents(monitor_id,started_at,reason) VALUES(1,100,'builder error');
                  INSERT INTO channels(name,kind,target) VALUES('old','discord','https://old/hook');",
@@ -442,14 +435,14 @@ mod tests {
         }
 
         let p = connect(&url).await.unwrap();
-        let mut fixed = spec("s3r", "x:1");
+        let mut fixed = spec("site", "x:1");
         fixed.kind = "http".into();
-        fixed.target = "https://s3r.dev".into();
+        fixed.target = "https://example.com".into();
         let r = sync_config(&p, &cfg(vec![fixed], vec![])).await.unwrap();
         assert_eq!(r, SyncReport { added: 0, updated: 1, archived: 0 });
 
         let m = list_monitors(&p).await.unwrap().remove(0);
-        assert_eq!((m.id, m.target.as_str()), (1, "https://s3r.dev"));
+        assert_eq!((m.id, m.target.as_str()), (1, "https://example.com"));
         assert_eq!(recent_checks(&p, 1, 10).await.unwrap().len(), 1, "history kept");
         assert_eq!(list_incidents(&p, 10).await.unwrap().len(), 1);
         assert!(list_channels(&p).await.unwrap().is_empty(), "old UI-created channels replaced by file");
